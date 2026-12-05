@@ -68,8 +68,18 @@ public:
 
     uint64_t bytes() const;             // device bytes held (weights, experts, scratch, KV)
     std::string report() const;
-    bool profile = false;               // --profile: sync between the sections of step() and keep per-section times
+    bool profile = false;               // --profile: sync between the sections of step() and print per-section times
     std::string profile_report(bool reset = true);
+
+    // ---- the checkpoint store (q4_ckpt.hpp): the drafter's own caches of the positions it read (the images of an attention layer, q4_attn.hpp; blocking calls)
+    size_t ckpt_kv_bytes(int pg0, int pg1) const;
+    AttnKvLayout ckpt_kv_layout(int pg0, int pg1) const;                                                       // pages [pg0, pg1): attn_kv_export's layout
+    bool ckpt_kv_export(int pg0, int pg1, uint8_t* host, std::string& err);
+    bool ckpt_kv_import(int pg0, int pg1, const uint8_t* host, std::string& err);
+    bool ckpt_kv_assemble(const AttnSpan* spans, int n_spans, int pg1, uint8_t* host, std::string& err); // the image of pages [0, pg1) out of spans that tile them
+    size_t ckpt_ix_bytes() const;                                                                       // the indexer's raw tail and dead key
+    bool ckpt_ix_export(uint8_t* host, std::string& err);
+    bool ckpt_ix_import(const uint8_t* host, std::string& err);
 
 private:
     struct Impl;
@@ -108,6 +118,7 @@ public:
     bool force_host = false;               // the host-accept cycle even for greedy requests (tests)
     void reset();                          // the engine was reset: the drafter starts empty
     void resume_at(int start);             // a request resumes at position `start` of the resident state: keeps the drafter when it covers exactly that, else resets it
+    void ckpt_restored(int pos) { mtp_pos_ = pos; }   // the checkpoint store put the drafter's caches of [0, pos) back (Q4Engine::ckpt_load): the next row is pos again
     bool chunk(const int* ids, int n, int done, int next_tok, std::string& err);
     bool start(const int* ids, int n, int done, int first_tok, std::string& err);
     bool decode(std::vector<int>& seq, int& made, int limit, const SpecSampling& sp, std::mt19937_64& rng, const std::function<bool(int)>& emit,

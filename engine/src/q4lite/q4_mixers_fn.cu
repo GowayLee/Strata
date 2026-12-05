@@ -562,6 +562,107 @@ public:
     size_t state_bytes() const override { return arena_bytes_; }
     bool ensure_ctx(int cells, std::string& err) override { KvElastic* k = slot_ < static_cast<int>(kes_.size()) ? kes_[slot_] : nullptr; return !k || k->ensure(cells, err); }   // the current slot's pools
 
+    // ---- the checkpoint store: one sequence (the single-request engine), the layers in layer order
+    bool ckpt_supported() const override { return S_ == 1 && T_ == 1; }
+    size_t ckpt_state_bytes() const override {
+        size_t n = 0;
+        for (int il = 0; il < static_cast<int>(gdn_.size()); ++il) {
+            if (gdn_[il].st.S) n += gdn_state_bytes(gs_) + gdn_hist_bytes(gs_);
+            else if (attn_state_present(attn_[il].st)) n += attn_ix_bytes(as_);
+        }
+        return n;
+    }
+    bool ckpt_state_export(uint8_t* host, cudaStream_t s, std::string& err) override {
+        if (!ckpt_supported() || !m_) { err = "ckpt: the mixers carry more than one sequence"; return false; }
+        uint8_t* p = host;
+        for (size_t il = 0; il < gdn_.size(); ++il) {
+            if (!gdn_[il].st.S) continue;
+            MX_CK(cudaMemcpyAsync(p, gdn_[il].st.S, gdn_state_bytes(gs_), cudaMemcpyDeviceToHost, s), err);
+            p += gdn_state_bytes(gs_);
+            MX_CK(cudaMemcpyAsync(p, gdn_[il].st.hist, gdn_hist_bytes(gs_), cudaMemcpyDeviceToHost, s), err);
+            p += gdn_hist_bytes(gs_);
+        }
+        MX_CK(cudaStreamSynchronize(s), err);
+        for (size_t il = 0; il < attn_.size(); ++il) {
+            if (!attn_state_present(attn_[il].st)) continue;
+            if (!attn_ix_export(as_, attn_[il].st, p, err)) return false;
+            p += attn_ix_bytes(as_);
+        }
+        return true;
+    }
+    bool ckpt_state_import(const uint8_t* host, size_t n, int pos, cudaStream_t s, std::string& err) override {
+        if (!ckpt_supported() || !m_) { err = "ckpt: the mixers carry more than one sequence"; return false; }
+        if (n != ckpt_state_bytes()) { err = "ckpt: the carried state does not fit these mixers"; return false; }
+        const uint8_t* p = host;
+        for (size_t il = 0; il < gdn_.size(); ++il) {
+            if (!gdn_[il].st.S) continue;
+            MX_CK(cudaMemcpyAsync(gdn_[il].st.S, p, gdn_state_bytes(gs_), cudaMemcpyHostToDevice, s), err);
+            p += gdn_state_bytes(gs_);
+            MX_CK(cudaMemcpyAsync(gdn_[il].st.hist, p, gdn_hist_bytes(gs_), cudaMemcpyHostToDevice, s), err);
+            p += gdn_hist_bytes(gs_);
+        }
+        MX_CK(cudaStreamSynchronize(s), err);
+        for (size_t il = 0; il < attn_.size(); ++il) {
+            if (!attn_state_present(attn_[il].st)) continue;
+            if (!attn_ix_import(as_, attn_[il].st, p, err)) return false;
+            p += attn_ix_bytes(as_);
+        }
+        // every layer sits at `pos` again with no window pending (the batch slots' layers are not touched: slot 0 only)
+        for (int il = 0; il < nl_; ++il) {
+            pos_[il] = pos;
+            gdn_[il].pending = false;
+            gdn_[il].vb.n = 0;
+            attn_[il].pending = false;
+            attn_[il].vb.n = 0;
+        }
+        verify_mode_ = false;
+        return true;
+    }
+    size_t ckpt_kv_bytes(int pg0, int pg1) const override {
+        size_t n = 0;
+        for (size_t il = 0; il < attn_.size(); ++il) if (attn_state_present(attn_[il].st)) n += attn_kv_layout(as_, attn_[il].st, pg0, pg1).total;
+        return n;
+    }
+    bool ckpt_kv_export(int pg0, int pg1, uint8_t* host, cudaStream_t s, std::string& err) override {
+        if (!ckpt_supported() || !m_) { err = "ckpt: the mixers carry more than one sequence"; return false; }
+        if (pg1 > pg0 && !ensure_ctx(4 * pg1, err)) return false;   // the whole last page is copied: its chunks must be mapped (a fault here would end the process)
+        for (size_t il = 0; il < attn_.size(); ++il) {
+            if (!attn_state_present(attn_[il].st)) continue;
+            if (!attn_kv_export(as_, attn_[il].st, pg0, pg1, host, s, err)) return false;
+            host += attn_kv_layout(as_, attn_[il].st, pg0, pg1).total;
+        }
+        return true;
+    }
+    bool ckpt_kv_import(int pg0, int pg1, const uint8_t* host, cudaStream_t s, std::string& err) override {
+        if (!ckpt_supported() || !m_) { err = "ckpt: the mixers carry more than one sequence"; return false; }
+        for (size_t il = 0; il < attn_.size(); ++il) {
+            if (!attn_state_present(attn_[il].st)) continue;
+            if (!attn_kv_import(as_, attn_[il].st, pg0, pg1, host, s, err)) return false;
+            host += attn_kv_layout(as_, attn_[il].st, pg0, pg1).total;
+        }
+        return true;
+    }
+    bool ckpt_kv_assemble(const AttnSpan* spans, int n_spans, int pg1, uint8_t* host, std::string& err) override {
+        if (!ckpt_supported() || !m_) { err = "ckpt: the mixers carry more than one sequence"; return false; }
+        // a layer's block sits at a different offset in every image (it follows the blocks of the layers before it, whose sizes depend on the range)
+        const size_t nl = attn_.size();
+        auto block = [&](int il, int lo, int hi) -> size_t { return attn_state_present(attn_[il].st) ? attn_kv_layout(as_, attn_[il].st, lo, hi).total : 0; };
+        std::vector<size_t> full(nl + 1, 0);
+        for (size_t il = 0; il < nl; ++il) full[il + 1] = full[il] + block(static_cast<int>(il), 0, pg1);
+        std::vector<std::vector<size_t>> loff(static_cast<size_t>(std::max(1, n_spans)));
+        for (int i = 0; i < n_spans; ++i) {
+            loff[static_cast<size_t>(i)].assign(nl + 1, 0);
+            for (size_t il = 0; il < nl; ++il) loff[static_cast<size_t>(i)][il + 1] = loff[static_cast<size_t>(i)][il] + block(static_cast<int>(il), spans[i].lo, spans[i].hi);
+        }
+        std::vector<AttnSpan> parts(static_cast<size_t>(std::max(1, n_spans)));
+        for (size_t il = 0; il < nl; ++il) {
+            if (!attn_state_present(attn_[il].st)) continue;
+            for (int i = 0; i < n_spans; ++i) parts[static_cast<size_t>(i)] = AttnSpan{spans[i].lo, spans[i].hi, spans[i].data + loff[static_cast<size_t>(i)][il]};
+            if (!attn_kv_assemble(as_, attn_[il].st, parts.data(), n_spans, pg1, host + full[il], err)) return false;
+        }
+        return true;
+    }
+
 private:
     struct G { GdnWeights w; GdnState st; GdnVerifyBuf vb; bool pending = false; };
     struct A { AttnWeights w; AttnState st; AttnVerifyBuf vb; bool pending = false; };

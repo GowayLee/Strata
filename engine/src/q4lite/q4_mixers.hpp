@@ -54,6 +54,21 @@ public:
     virtual bool ensure_ctx(int cells, std::string& err) { (void)cells; (void)err; return true; }
     // after a run of CUDA-graph decode steps (the GDN layers were not called on the host): bring the GDN layers' host position counters to `pos`
     virtual void sync_gdn_pos(int pos) { (void)pos; }
+    // ---- the checkpoint store (q4_ckpt.hpp): the current slot's sequence as host bytes, taken between two forward() calls
+    virtual bool ckpt_supported() const { return false; }
+    // the carried state that no position rewinds: every GDN layer's recurrent S and conv history, every attention layer's indexer raw tail and dead key (a fixed size);
+    // the export writes ckpt_state_bytes() bytes to `host`
+    virtual size_t ckpt_state_bytes() const { return 0; }
+    virtual bool ckpt_state_export(uint8_t* host, cudaStream_t s, std::string& err) { (void)host; (void)s; err = "ckpt: not supported by these mixers"; return false; }
+    // puts it back and sets every layer's position to `pos`; the caches are not touched
+    virtual bool ckpt_state_import(const uint8_t* host, size_t n, int pos, cudaStream_t s, std::string& err) { (void)host; (void)n; (void)pos; (void)s; err = "ckpt: not supported by these mixers"; return false; }
+    // the attention layers' caches of pages [pg0, pg1) (attn_kv_export), one block per layer in layer order; the export maps the pages first (Q4-ELASTIC)
+    virtual size_t ckpt_kv_bytes(int pg0, int pg1) const { (void)pg0; (void)pg1; return 0; }
+    virtual bool ckpt_kv_export(int pg0, int pg1, uint8_t* host, cudaStream_t s, std::string& err) { (void)pg0; (void)pg1; (void)host; (void)s; err = "ckpt: not supported by these mixers"; return false; }
+    // the pages must be mapped (ckpt_kv_export, or Mixers::ensure_ctx of 4 * pg1 cells)
+    virtual bool ckpt_kv_import(int pg0, int pg1, const uint8_t* host, cudaStream_t s, std::string& err) { (void)pg0; (void)pg1; (void)host; (void)s; err = "ckpt: not supported by these mixers"; return false; }
+    // the image of pages [0, pg1) out of spans that tile them (attn_kv_assemble per layer; host: ckpt_kv_bytes(0, pg1) bytes)
+    virtual bool ckpt_kv_assemble(const AttnSpan* spans, int n_spans, int pg1, uint8_t* host, std::string& err) { (void)spans; (void)n_spans; (void)pg1; (void)host; err = "ckpt: not supported by these mixers"; return false; }
     // CUDA-graph decode (N = 1): decode_graph_ok() says the attention layers can be captured.  Before EVERY graph launch (also the first) call set_decode_pos(pos, s) on the
     // launch stream (one tiny kernel: the position and step record live in device memory); attn_decode() is attn() for N = 1 at that device position: it launches only kernels
     // with constant arguments and grids, so it may be inside a stream capture and replayed for every token (the host position argument is gone).  Do the first call eagerly

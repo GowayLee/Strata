@@ -6,6 +6,7 @@
 // The token mixers (GDN, QSA attention + indexer) are behind the Mixers interface (q4_mixers.hpp) so that the kernels of the other sub-workers plug in.
 #pragma once
 
+#include "q4_attn.hpp"
 #include "q4_model.hpp"
 #include "strata/q4lite/q4_ple.hpp"
 
@@ -22,6 +23,7 @@ namespace strata::kernels { class PleTable; }
 namespace strata::q4lite {
 
 class KvElastic;   // q4_kv_elastic.hpp
+class Q4Mtp;       // q4_mtp.hpp
 
 struct EngineOptions {
     int max_tokens = 256;        // tokens per forward() call
@@ -117,6 +119,22 @@ public:
     std::string profile_report(bool reset = true);
     EngineOptions opt;
     double last_forward_ms = 0;
+
+    // ---- the checkpoint store (q4_ckpt.hpp): the current slot's sequence as host bytes, taken between two requests (nothing in flight, no speculative window open)
+    //  ckpt_supported: one sequence, no owner's Loop (its passes carry more state).
+    //  ckpt_state_export: the carried state of the sequence at pos() (host bytes, a fixed size): the mixers' recurrent state / conv histories / indexer tails, the PLE
+    //  context and conv history, and the drafter's indexer tail when `drafter` is given.
+    //  ckpt_kv_export: the caches of pages [pg0, pg1) of the sequence (pos() >= 4 * pg1 - 3): the attention layers', then the drafter's.
+    //  ckpt_kv_assemble: the image of pages [0, pg1) out of spans of such exports that tile them.
+    //  ckpt_load: puts a saved state back at position `pos` IN PLACE: nothing is emptied.  kv = the image of pages [0, ceil(pos / 4)) of the saved sequence, or null when
+    //  the resident rows [0, pos) already are that sequence's (the caller has compared the tokens: a branch back behind the resident position); the cells of the last page
+    //  at or beyond `pos` are never read.
+    bool ckpt_supported() const;
+    bool ckpt_state_export(std::vector<uint8_t>& host, Q4Mtp* drafter, std::string& err);
+    size_t ckpt_kv_bytes(int pg0, int pg1, const Q4Mtp* drafter) const;   // the bytes of ckpt_kv_export(pg0, pg1): the layers', and the drafter's behind them
+bool ckpt_kv_export(int pg0, int pg1, std::vector<uint8_t>& host, Q4Mtp* drafter, std::string& err);
+    bool ckpt_kv_assemble(const AttnSpan* spans, int n_spans, int pg1, std::vector<uint8_t>& image, Q4Mtp* drafter, std::string& err);
+    bool ckpt_load(const std::vector<uint8_t>& state, int pos, const std::vector<uint8_t>* kv, Q4Mtp* drafter, std::string& err);
 
 private:
     struct Impl;

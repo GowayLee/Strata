@@ -18,8 +18,13 @@
 //
 // Prefix reuse (always on): the KV caches and the GDN / conv state stay between requests.  A prompt that extends the resident tokens (the previous prompt plus what it generated, minus the
 // last token that was never fed) continues from there; anything else resets (the recurrent state cannot be rewound).  RESUME n says how many prompt tokens were not read again.
+//
+// The checkpoint store (--conversation-cache-mib N, q4_ckpt.hpp): with a cap the engine also keeps host RAM copies of the sequences it ran (their caches and carried state, at the ends of
+// its prompts and generations).  A prompt that does not extend the resident sequence then continues from the store's longest node whose tokens are a prefix of it (RESUME n
+// with that n, the same DONE field), and only reads the rest; without a match it resets as before.
 #pragma once
 
+#include "q4_ckpt.hpp"
 #include "q4_engine.hpp"
 #include "q4_mtp.hpp"
 
@@ -32,11 +37,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <iostream>
 #include <memory>
 #include <mutex>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -54,6 +61,8 @@ struct ServeCfg {
     Q4Mtp* mtp = nullptr;                             // the MTP drafter (--mtp): speculative decoding, `spec=mtp` in INFO
     int spec_k = 2;                                   // drafts per round
     int slots = 1;                                    // --parallel N: batch slots (q4_serve_batch.hpp); 1 = the single-request loop below
+    int ckpt_mib = 0;                                 // --conversation-cache-mib N: the checkpoint store's cap of host RAM in MiB (q4_ckpt.hpp); 0 = off
+    int ckpt_min = 256;                               // the store takes no node below this many tokens (a short prompt is cheaper to read again than to keep)
 };
 
 namespace serve_detail {
@@ -291,6 +300,106 @@ inline int q4_serve(Q4Engine& E, const ServeCfg& cfg) {
     std::unique_ptr<SpecDecoder> spec;
     if (cfg.mtp) spec.reset(new SpecDecoder(E, *cfg.mtp, cfg.spec_k));
     auto is_eos = [&](int t) { return std::find(cfg.eos.begin(), cfg.eos.end(), t) != cfg.eos.end(); };
+
+    // ---- the checkpoint store (q4_ckpt.hpp): host RAM copies of the sequences that ran, for a prompt that does not extend the resident one
+    std::unique_ptr<CkptStore> store;
+    if (cfg.ckpt_mib > 0) {
+        if (E.ckpt_supported()) {
+            store.reset(new CkptStore(static_cast<size_t>(cfg.ckpt_mib) << 20, cfg.ckpt_min));
+            std::fprintf(stderr, "q4lite ckpt: store of %d MiB, nodes from %d tokens%s\n", cfg.ckpt_mib, cfg.ckpt_min, cfg.mtp ? ", the drafter's caches included" : "");
+        } else {
+            std::fprintf(stderr, "q4lite ckpt: --conversation-cache-mib ignored: this engine keeps more than one sequence or runs the owner's Loop\n");
+        }
+    }
+    const bool ckpt_verify = store && std::getenv("STRATA_Q4_CKPT_VERIFY") != nullptr;   // tests: a restored sequence is read back and compared with its node
+    CkptNode* base = nullptr;   // the store's node the resident state continues from: the one a request restored, or the last one it saved (null: a fresh sequence)
+    // a node for the resident state at `pos` (the tokens [0, pos) of `toks`): the carried state and the caches of the pages `base` does not cover; it becomes the new base.
+    // Nothing below ckpt_min tokens, nothing at or below the base (that state is in the store already), nothing the store holds token for token (a request sent again
+    // that generated the same: its node is only used again).  A node that cannot be taken must not cost the request: the store is dropped from then on (a sticky CUDA
+    // error ends the engine at its next forward anyway).
+    auto ckpt_save = [&](int pos, int kind, const std::vector<int>& toks) {
+        if (!store || pos < cfg.ckpt_min || pos <= (base ? base->pos : 0)) return;
+        if (CkptNode* same = store->find_same(pos, toks)) {
+            store->touch(same);
+            return;
+        }
+        const double t0 = now_s();
+        try {
+            std::vector<uint8_t> state, seg;
+            std::vector<int> ids(toks.begin(), toks.begin() + pos);
+            const int lo = base ? base->pos / 4 : 0;
+            if (!E.ckpt_state_export(state, cfg.mtp, err) || !E.ckpt_kv_export(lo, (pos + 3) / 4, seg, cfg.mtp, err)) throw std::runtime_error(err);
+            const size_t seg_bytes = seg.size();
+            const char* name = kind == CkptNode::Prompt ? "prompt" : kind == CkptNode::Tail ? "tail" : "read";
+            base = store->add(base, pos, kind, std::move(ids), std::move(state), std::move(seg), lo);
+            std::fprintf(stderr, "q4lite ckpt: save %s pos=%d (%.1f MiB of caches, %.0f ms; %s)\n", name, pos, seg_bytes / 1048576.0, (now_s() - t0) * 1000.0,
+                         store->report().c_str());
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "q4lite ckpt: a node of %d tokens was not kept (%s): the store is dropped\n", pos, e.what());
+            base = nullptr;
+            store.reset();
+        }
+    };
+    // the image of the caches of pages [0, (pos + 3) / 4) of `n`'s sequence out of the segments along its path
+    auto ckpt_image = [&](const CkptNode* n, std::vector<uint8_t>& image) -> bool {
+        std::vector<const CkptSeg*> segs;
+        CkptStore::path(n, segs);
+        std::vector<AttnSpan> spans(segs.size());
+        for (size_t i = 0; i < segs.size(); ++i) spans[i] = AttnSpan{segs[i]->lo, segs[i]->hi, segs[i]->data.data()};
+        return E.ckpt_kv_assemble(spans.data(), static_cast<int>(spans.size()), (n->pos + 3) / 4, image, cfg.mtp, err);
+    };
+    // STRATA_Q4_CKPT_VERIFY: right after the restore the engine reads back as the node.  The caches are compared with the image the restore took, and the drafter's
+    // part of that image is built once more here, page by page out of the tails of the segments (a segment is the layers' blocks and then the drafter's): the
+    // engine's assembly and this comparison used to share the image, so an image put together wrongly read back as right.
+    auto ckpt_check = [&](const CkptNode* n, const std::vector<uint8_t>& image) {
+        std::vector<uint8_t> state, back;
+        bool ok = E.ckpt_state_export(state, cfg.mtp, err) && state == n->state && E.ckpt_kv_export(0, (n->pos + 3) / 4, back, cfg.mtp, err) && back == image;
+        const char* how = ok ? "the restored sequence reads back as it was saved" : "MISMATCH of the engine with the image";
+        if (ok && cfg.mtp) {
+            std::vector<const CkptSeg*> segs;
+            CkptStore::path(n, segs);
+            const int pg1 = (n->pos + 3) / 4;
+            const size_t nm = E.ckpt_kv_bytes(0, pg1, nullptr);
+            const AttnKvLayout full = cfg.mtp->ckpt_kv_layout(0, pg1);
+            const uint8_t* part = image.data() + nm;   // the image's drafter part
+            // a page (and its pooled row) is in the image as the LAST segment that stores it wrote it: a segment re-stores the page its parent ended in
+            auto owner = [&](int x, bool row) -> const CkptSeg* {
+                const CkptSeg* s = nullptr;
+                for (const CkptSeg* c : segs)
+                    if (c->lo <= x && (row ? x <= c->hi : x < c->hi)) s = c;
+                return s;
+            };
+            for (int p = 0; p <= pg1 && ok; ++p) {
+                const bool row = p == pg1;   // the loop's last step is the spare slot's row pg1
+                const CkptSeg* s = owner(p, row);
+                if (!s) { ok = false; break; }
+                const AttnKvLayout ls = cfg.mtp->ckpt_kv_layout(s->lo, s->hi);
+                const uint8_t* blk = s->data.data() + s->data.size() - ls.total;   // the drafter's block: the last bytes of the segment
+                if (row) ok = std::equal(blk + ls.pooled_off + static_cast<size_t>(p - s->lo) * ls.row_bytes, blk + ls.pooled_off + static_cast<size_t>(p - s->lo + 1) * ls.row_bytes, part + full.pooled_off + static_cast<size_t>(p) * full.row_bytes);
+                else
+                    for (int j = 0; j < full.n_pools && ok; ++j)
+                        ok = std::equal(blk + ls.pool_off[j] + static_cast<size_t>(p - s->lo) * ls.page_bytes[j], blk + ls.pool_off[j] + static_cast<size_t>(p - s->lo + 1) * ls.page_bytes[j],
+                                        part + full.pool_off[j] + static_cast<size_t>(p) * full.page_bytes[j]);
+            }
+            if (!ok) how = "MISMATCH: the drafter's part of the image is not what the segments hold";
+        }
+        std::fprintf(stderr, "q4lite ckpt: verify pos=%d: %s\n", n->pos, how);
+    };
+    // STRATA_Q4_CKPT_DEBUG: fingerprints of the sequence at points of a request (two runs of one prompt that should agree can be compared line by line)
+    const bool ckpt_debug = std::getenv("STRATA_Q4_CKPT_DEBUG") != nullptr;
+    auto fnv = [](const uint8_t* p, size_t n) { uint64_t h = 1469598103934665603ull; for (size_t i = 0; i < n; ++i) { h ^= p[i]; h *= 1099511628211ull; } return h; };
+    // the fingerprints at one point of a request: the first token's logits, the carried state, and the caches of the WHOLE pages below the position (target layers and
+    // the drafter apart): the cells of the last, partly written page are left out (nothing valid sits there yet, and they are where two runs may differ)
+    auto ckpt_finger = [&](const char* what) {
+        std::vector<uint8_t> state, kv;
+        const int pg = E.pos() / 4;
+        if (!E.ckpt_state_export(state, cfg.mtp, err) || !E.ckpt_kv_export(0, pg, kv, cfg.mtp, err)) { std::fprintf(stderr, "q4lite ckpt: debug %s: export failed (%s)\n", what, err.c_str()); return; }
+        const size_t nd = cfg.mtp ? cfg.mtp->ckpt_kv_bytes(0, pg) : 0;
+        std::fprintf(stderr, "q4lite ckpt: debug %s pos=%d logits=%016llx state=%016llx kv=%016llx drafter=%016llx\n", what, E.pos(),
+                     static_cast<unsigned long long>(lg.empty() ? 0 : fnv(reinterpret_cast<const uint8_t*>(lg.data()), lg.size() * 4)),
+                     static_cast<unsigned long long>(fnv(state.data(), state.size())), static_cast<unsigned long long>(fnv(kv.data(), kv.size() - nd)),
+                     static_cast<unsigned long long>(nd ? fnv(kv.data() + kv.size() - nd, nd) : 0));
+    };
     while (in.next(line)) {
         if (line == "QUIT") break;
         if (line.empty()) continue;
@@ -318,7 +427,7 @@ inline int q4_serve(Q4Engine& E, const ServeCfg& cfg) {
         const int limit = std::min(q.max_new, std::max(0, room));
         const double t_req = now_s();
 
-        // ---- prefix reuse
+        // ---- prefix reuse: the resident sequence, then the checkpoint store
         int common = 0;
         {
             const int m = std::min<int>(static_cast<int>(tok.size()), T0);
@@ -327,12 +436,46 @@ inline int q4_serve(Q4Engine& E, const ServeCfg& cfg) {
         int start = 0;
         if (fed > 0 && E.pos() == fed && common >= fed && fed < T0) start = fed;   // the resident state is a prefix of this prompt
         if (start > 0 && bypass != res_bypass) start = 0;
+        CkptNode* hit = nullptr;   // the store's node this prompt continues from
+        if (start == 0 && store) {
+            hit = store->find(q.ids);
+            if (hit) {
+                // The resident rows [0, hit->pos) already are this prompt's rows when the resident sequence agrees that far (a branch back behind its position): then
+                // only the carried state goes back.  Else the caches come out of the node's segments.
+                const bool rows_there = fed > 0 && E.pos() == fed && common >= hit->pos && (!spec || spec->drafter_pos() >= hit->pos);
+                std::vector<uint8_t> image;
+                const double tc = now_s();
+                bool ok = rows_there || ckpt_image(hit, image);
+                if (ok) ok = E.ckpt_load(hit->state, hit->pos, rows_there ? nullptr : &image, cfg.mtp, err);
+                if (ok) {
+                    if (spec) spec->ckpt_restored(hit->pos);
+                    start = hit->pos;
+                    fed = start;
+                    base = hit;
+                    store->touch(hit);
+                    std::vector<const CkptSeg*> segs;   // more than one: ancestors of the node were evicted and left their caches to it
+                    CkptStore::path(hit, segs);
+                    std::fprintf(stderr, "q4lite ckpt: restore %s pos=%d for a prompt of %d (%s, %.0f ms; %zu segments; %s)\n", hit->kind_name(), hit->pos, T0,
+                                 rows_there ? "the rows were resident" : "caches copied back", (now_s() - tc) * 1000.0, segs.size(), store->report().c_str());
+                    if (ckpt_verify && !rows_there) ckpt_check(hit, image);
+                } else {
+                    // the engine may hold a mix of two sequences now: it is emptied below like after any miss
+                    std::fprintf(stderr, "q4lite ckpt: the restore of pos=%d failed (%s): the store is dropped and the prompt is read from the start\n", hit->pos, err.c_str());
+                    hit = nullptr;
+                    base = nullptr;
+                    store.reset();
+                }
+            }
+        }
         if (start == 0) {
             E.reset();
             fed = 0;
+            base = nullptr;
+        } else if (!hit && store && base) {
+            store->touch(base);   // the resident sequence is used again: its nodes stay over the others
         }
         if (cfg.loop_passes >= 2) { E.set_loop_bypass(bypass); res_bypass = bypass; }
-        if (spec) spec->resume_at(start);   // keeps the drafter only when it covers exactly the resident positions
+        if (spec && !hit) spec->resume_at(start);   // keeps the drafter only when it covers exactly the resident positions (a restored node set its own)
         tok.assign(q.ids.begin(), q.ids.end());
         if (start > 0) proto("RESUME %d", start);
 
@@ -341,9 +484,11 @@ inline int q4_serve(Q4Engine& E, const ServeCfg& cfg) {
         int done = start;
         bool cancelled = false;
         int last_off = 0, last_n = 0;   // the last prefill chunk: the drafter's rows need it once the first token is known
+        const int cut = T0 - kCkptTail;   // the checkpoint store's `prompt` node: a prompt that comes again as it is reads its last kCkptTail tokens from there
         lg.clear();
         while (done < T0) {
-            const int n = std::min(cfg.chunk, T0 - done);
+            int n = std::min(cfg.chunk, T0 - done);
+            if (store && done + n == T0 && cut > done) n = cut - done;   // the last chunk ends kCkptTail tokens early; the node is taken at its end
             const bool last = done + n >= T0;
             if (!last) E.hint_next(q.ids.data() + done + n, std::min(cfg.chunk, T0 - done - n));   // the engine gathers the next chunk's PLE rows while the GPU runs this one
             if (!E.forward(q.ids.data() + done, n, last ? 1 : 0, last ? &lg : nullptr, err)) {
@@ -361,10 +506,13 @@ inline int q4_serve(Q4Engine& E, const ServeCfg& cfg) {
             fed = done;
             const double ms = (now_s() - t0) * 1000.0;
             proto("PP %d %d %.0f %.1f", done, T0, ms, (done - start) / std::max(1e-9, ms / 1000.0));
+            if (store && done == cut && !last) ckpt_save(done, CkptNode::Prompt, q.ids);
             if (!last && in.stop.load()) { cancelled = true; break; }
         }
         const double prompt_ms = (now_s() - t0) * 1000.0;
+        if (ckpt_debug) ckpt_finger("prefill-end");
         if (cancelled) {
+            if (store) ckpt_save(fed, CkptNode::Read, q.ids);   // what was read stays: its retry (and a longer prompt) continue from here
             proto("STAT prefetch_hit=0 h2d_mb_per_tok=0 ssd_mb_per_tok=0 decode_tps=0 prefill_tps=%.1f", (fed - start) / std::max(1e-9, prompt_ms / 1000.0));
             proto("DONE 0 %d %.1f 0.0 cancel 0 0 %d 0 0", T0, prompt_ms, start);
             continue;
@@ -392,8 +540,12 @@ inline int q4_serve(Q4Engine& E, const ServeCfg& cfg) {
                 sp.pen_repeat = q.pen_repeat; sp.pen_freq = q.pen_freq; sp.pen_present = q.pen_present; sp.pen_last_n = q.pen_last_n; sp.pen_from = q.pen_from;
                 SpecDecoder::DecodeEnd end = SpecDecoder::DecodeEnd::Done;
                 SpecStats sst;   // this request's rounds: DONE reports offered / accepted drafts (they were always 0 0 before: Control showed draft_n 0 whether or not the engine speculated)
-                if (!spec->start(q.ids.data() + last_off, last_n, last_off, next, err) ||
-                    !spec->decode(tok, made, limit, sp, rng,
+                if (!spec->start(q.ids.data() + last_off, last_n, last_off, next, err)) {
+                    proto("ERR mtp: %s", err.c_str());
+                    return 1;
+                }
+                if (ckpt_debug) ckpt_finger("drafter-start");
+                if (!spec->decode(tok, made, limit, sp, rng,
                                   [&](int t) {
                                       proto("T %d", t);
                                       if (is_eos(t)) { finish = "stop"; return false; }
@@ -422,7 +574,13 @@ inline int q4_serve(Q4Engine& E, const ServeCfg& cfg) {
             fed = E.pos();
         }
         const double decode_ms = (now_s() - t1) * 1000.0;
-        if (std::string(finish) == "nonfinite") { tok.clear(); fed = 0; E.reset(); if (spec) spec->reset(); }   // drop the cached state: the next request reads its prompt from the start
+        if (std::string(finish) == "nonfinite") {   // drop the cached state: the next request reads its prompt from the start
+            tok.clear();
+            fed = 0;
+            E.reset();
+            if (spec) spec->reset();
+            base = nullptr;
+        } else if (store) ckpt_save(fed, CkptNode::Tail, tok);   // the sequence up to what it generated: the next request of it, and a branch from the reply, start here
         proto("STAT prefetch_hit=0 h2d_mb_per_tok=%.2f ssd_mb_per_tok=0 decode_tps=%.2f prefill_tps=%.1f", cfg.h2d_mb_per_tok, made > 1 ? (made - 1) / std::max(1e-9, decode_ms / 1000.0) : 0.0,
               T0 - start > 0 ? (T0 - start) / std::max(1e-9, prompt_ms / 1000.0) : 0.0);
         proto("DONE %d %d %.1f %.1f %s %ld %ld %d 0 0", made, T0, prompt_ms, decode_ms, finish, spec_accepted, spec_offered, start);

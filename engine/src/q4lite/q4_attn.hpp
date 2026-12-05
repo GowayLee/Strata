@@ -71,6 +71,31 @@ int attn_kv_pool_specs(const AttnShape& s, int max_ctx, KvPoolSpec out[4]);   //
 bool attn_state_assign_ext(const AttnShape& s, int max_ctx, void* base, uint8_t* const* pools, int n_pools, AttnState& out);
 void attn_state_reset(const AttnShape& s, const AttnState& st, cudaStream_t stream);
 
+// ---- the checkpoint store (q4_ckpt.hpp): the caches of positions that were read, as host bytes
+// The K / V arrays of the state's KV format (the pools attn_state_assign / attn_state_assign_ext took: 2..4 of them) and their bytes per cell.  A page is 4 cells.  Returns the count.
+int attn_state_pools(const AttnShape& s, const AttnState& st, uint8_t* ptr[4], uint64_t per_cell[4]);
+// where attn_kv_export puts the parts of pages [pg0, pg1): every array's pages in pool order, then the indexer's pooled keys of rows [pg0, pg1] (row pg1 is the spare slot's
+// while the state holds 4 * pg1 - 3 .. 4 * pg1 cells; a block that completes later overwrites it).  total = the bytes of the export.
+struct AttnKvLayout {
+    int n_pools = 0;
+    size_t pool_off[4] = {0, 0, 0, 0}, page_bytes[4] = {0, 0, 0, 0};
+    size_t pooled_off = 0, row_bytes = 0, total = 0;
+};
+AttnKvLayout attn_kv_layout(const AttnShape& s, const AttnState& st, int pg0, int pg1);
+// the caches of pages [pg0, pg1) to host memory (dst: attn_kv_layout(...).total bytes) and back; both end having waited for `stream`.  Import: the pools must be mapped up to
+// page pg1 (KvElastic::ensure); the cells of the last page at or beyond the sequence's end are never read.
+bool attn_kv_export(const AttnShape& s, const AttnState& st, int pg0, int pg1, uint8_t* dst, cudaStream_t stream, std::string& err);
+bool attn_kv_import(const AttnShape& s, AttnState& st, int pg0, int pg1, const uint8_t* src, cudaStream_t stream, std::string& err);
+// a host image of pages [lo, hi) (attn_kv_export's layout of that range)
+struct AttnSpan { int lo = 0, hi = 0; const uint8_t* data = nullptr; };
+// the image of pages [0, pg1) out of spans that tile them, in order from the first page: a span's last page may be stored again by the next one (a node of the store
+// re-stores the page its parent ended in), and then the later span's copy is the one that counts.  dst: attn_kv_layout(s, st, 0, pg1).total bytes.
+bool attn_kv_assemble(const AttnShape& s, const AttnState& st, const AttnSpan* spans, int n_spans, int pg1, uint8_t* dst, std::string& err);
+// the indexer's state that no position rewinds: the raw tail (kTail keys) and the dead key
+size_t attn_ix_bytes(const AttnShape& s);
+bool attn_ix_export(const AttnShape& s, const AttnState& st, uint8_t* dst, std::string& err);
+bool attn_ix_import(const AttnShape& s, AttnState& st, const uint8_t* src, std::string& err);
+
 // per-call scratch for up to max_n tokens
 struct AttnScratch {
     float* q = nullptr;                // [max_n][nh*hd]  normed + roped queries

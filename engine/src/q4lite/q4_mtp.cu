@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -727,7 +728,10 @@ bool SpecDecoder::start(const int* ids, int n, int done, int first_tok, std::str
     if (!mtp_.step(eng_.streams_dev(), nt.data(), n, done, &d1, err)) return false;
     mtp_pos_ = done + n;
     if (!mtp_.spec_init(K_, err)) return false;
-    return mtp_.spec_prime(eng_.pos(), d1, dr_, err);
+    if (!mtp_.spec_prime(eng_.pos(), d1, dr_, err)) return false;
+    if (std::getenv("STRATA_Q4_CKPT_DEBUG"))   // the first window's drafts of the request (a line two runs of one prompt can be compared by)
+        std::fprintf(stderr, "q4lite ckpt: debug prime pos=%d first=%d drafts=%d,%d,%d\n", eng_.pos(), first_tok, dr_[0], dr_[1], dr_[2]);
+    return true;
 }
 
 bool SpecDecoder::decode(std::vector<int>& seq, int& made, int limit, const SpecSampling& sp, std::mt19937_64& rng, const std::function<bool(int)>& emit,
@@ -952,6 +956,31 @@ bool spec_generate_sampled(Q4Engine& eng, Q4Mtp& mtp, const int* prompt, int P, 
     st.emitted = static_cast<long>(out.size());
     st.total_ms = ms(t_start, clk::now());
     return true;
+}
+
+// ---- the checkpoint store: the drafter's caches as the images of an attention layer (q4_attn.hpp).  Its pools are one allocation: every page is mapped.
+size_t Q4Mtp::ckpt_kv_bytes(int pg0, int pg1) const { return p_->arena ? attn_kv_layout(p_->as, p_->ast, pg0, pg1).total : 0; }
+AttnKvLayout Q4Mtp::ckpt_kv_layout(int pg0, int pg1) const { return attn_kv_layout(p_->as, p_->ast, pg0, pg1); }
+bool Q4Mtp::ckpt_kv_export(int pg0, int pg1, uint8_t* host, std::string& err) {
+    if (!p_->arena) { err = "MTP ckpt: the drafter is not initialised"; return false; }
+    return attn_kv_export(p_->as, p_->ast, pg0, pg1, host, p_->s, err);
+}
+bool Q4Mtp::ckpt_kv_import(int pg0, int pg1, const uint8_t* host, std::string& err) {
+    if (!p_->arena) { err = "MTP ckpt: the drafter is not initialised"; return false; }
+    return attn_kv_import(p_->as, p_->ast, pg0, pg1, host, p_->s, err);
+}
+bool Q4Mtp::ckpt_kv_assemble(const AttnSpan* spans, int n_spans, int pg1, uint8_t* host, std::string& err) {
+    if (!p_->arena) { err = "MTP ckpt: the drafter is not initialised"; return false; }
+    return attn_kv_assemble(p_->as, p_->ast, spans, n_spans, pg1, host, err);
+}
+size_t Q4Mtp::ckpt_ix_bytes() const { return p_->arena ? attn_ix_bytes(p_->as) : 0; }
+bool Q4Mtp::ckpt_ix_export(uint8_t* host, std::string& err) {
+    if (!p_->arena) { err = "MTP ckpt: the drafter is not initialised"; return false; }
+    return attn_ix_export(p_->as, p_->ast, host, err);
+}
+bool Q4Mtp::ckpt_ix_import(const uint8_t* host, std::string& err) {
+    if (!p_->arena) { err = "MTP ckpt: the drafter is not initialised"; return false; }
+    return attn_ix_import(p_->as, p_->ast, host, err);
 }
 
 }  // namespace strata::q4lite

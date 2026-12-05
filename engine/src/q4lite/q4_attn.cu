@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <stdexcept>
 #include <vector>
 
@@ -645,6 +646,115 @@ bool attn_rollback(const AttnShape& s, const AttnWeights& w, const AttnState& st
     }
     vb.n = 0;
     return launch_ok(err, "attn_rollback");
+}
+
+// ---- the checkpoint store: the caches as host bytes (see q4_attn.hpp).  A state at n cells has the pages [0, (n + 3) / 4) written (the last one partly) and the pooled rows
+// [0, n / 4] live; the copy of [pg0, pg1) takes the whole last page and row pg1.
+int attn_state_pools(const AttnShape& s, const AttnState& st, uint8_t* ptr[4], uint64_t per_cell[4]) {
+    const uint64_t nkv = static_cast<uint64_t>(s.nkv), hd = static_cast<uint64_t>(s.hd);
+    const uint64_t scale = nkv * (hd / 64) * 2, q4 = nkv * static_cast<uint64_t>(K::kv_q4_bytes_per_head(s.hd));
+    int n = 0;
+    auto put = [&](uint8_t* p, uint64_t pc) { ptr[n] = p; per_cell[n] = pc; ++n; };
+    if (st.kv_fmt == kKvFp16) { put(reinterpret_cast<uint8_t*>(st.k_pool), nkv * hd * 2); put(reinterpret_cast<uint8_t*>(st.v_pool), nkv * hd * 2); }
+    else if (st.kv_fmt == kKvInt8 || st.kv_fmt == kKvFp8) {
+        put(reinterpret_cast<uint8_t*>(st.k_q), nkv * hd); put(reinterpret_cast<uint8_t*>(st.v_q), nkv * hd); put(reinterpret_cast<uint8_t*>(st.k_scale), scale);
+        put(reinterpret_cast<uint8_t*>(st.v_scale), scale);
+    } else if (st.kv_fmt == kKvQ4) { put(st.k_q4, q4); put(st.v_q4, q4); }
+    else { put(reinterpret_cast<uint8_t*>(st.k_q), nkv * hd); put(reinterpret_cast<uint8_t*>(st.k_scale), scale); put(st.v_q4, q4); }
+    return n;
+}
+
+AttnKvLayout attn_kv_layout(const AttnShape& s, const AttnState& st, int pg0, int pg1) {
+    AttnKvLayout l;
+    uint8_t* p[4];
+    uint64_t pc[4];
+    l.n_pools = attn_state_pools(s, st, p, pc);
+    size_t off = 0;
+    for (int j = 0; j < l.n_pools; ++j) {
+        l.pool_off[j] = off;
+        l.page_bytes[j] = 4 * pc[j];
+        off += static_cast<size_t>(pg1 - pg0) * l.page_bytes[j];
+    }
+    l.pooled_off = off;
+    l.row_bytes = static_cast<size_t>(s.ixd) * 4;
+    l.total = off + static_cast<size_t>(pg1 - pg0 + 1) * l.row_bytes;
+    return l;
+}
+
+bool attn_kv_export(const AttnShape& s, const AttnState& st, int pg0, int pg1, uint8_t* dst, cudaStream_t stream, std::string& err) {
+    if (pg1 < pg0 || pg0 < 0 || pg1 > st.max_ctx / 4) { err = "attn_kv_export: pages out of range"; return false; }
+    uint8_t* p[4];
+    uint64_t pc[4];
+    const int n = attn_state_pools(s, st, p, pc);
+    const AttnKvLayout l = attn_kv_layout(s, st, pg0, pg1);
+    try {
+        for (int j = 0; j < n; ++j) cudaMemcpyAsync(dst + l.pool_off[j], p[j] + static_cast<size_t>(pg0) * 4 * pc[j], static_cast<size_t>(pg1 - pg0) * l.page_bytes[j], cudaMemcpyDeviceToHost, stream);
+        cudaMemcpyAsync(dst + l.pooled_off, st.ix_pooled + static_cast<size_t>(pg0) * s.ixd, static_cast<size_t>(pg1 - pg0 + 1) * l.row_bytes, cudaMemcpyDeviceToHost, stream);
+    } catch (const std::exception& e) {
+        err = std::string("attn_kv_export: ") + e.what();
+        return false;
+    }
+    const cudaError_t e = cudaStreamSynchronize(stream);
+    if (e != cudaSuccess) err = std::string("attn_kv_export: ") + cudaGetErrorString(e);
+    return e == cudaSuccess;
+}
+
+bool attn_kv_import(const AttnShape& s, AttnState& st, int pg0, int pg1, const uint8_t* src, cudaStream_t stream, std::string& err) {
+    if (pg1 < pg0 || pg0 < 0 || pg1 > st.max_ctx / 4) { err = "attn_kv_import: pages out of range"; return false; }
+    uint8_t* p[4];
+    uint64_t pc[4];
+    const int n = attn_state_pools(s, st, p, pc);
+    const AttnKvLayout l = attn_kv_layout(s, st, pg0, pg1);
+    try {
+        for (int j = 0; j < n; ++j) cudaMemcpyAsync(p[j] + static_cast<size_t>(pg0) * 4 * pc[j], src + l.pool_off[j], static_cast<size_t>(pg1 - pg0) * l.page_bytes[j], cudaMemcpyHostToDevice, stream);
+        cudaMemcpyAsync(st.ix_pooled + static_cast<size_t>(pg0) * s.ixd, src + l.pooled_off, static_cast<size_t>(pg1 - pg0 + 1) * l.row_bytes, cudaMemcpyHostToDevice, stream);
+    } catch (const std::exception& e) {
+        err = std::string("attn_kv_import: ") + e.what();
+        return false;
+    }
+    const cudaError_t e = cudaStreamSynchronize(stream);
+    if (e != cudaSuccess) err = std::string("attn_kv_import: ") + cudaGetErrorString(e);
+    return e == cudaSuccess;
+}
+
+size_t attn_ix_bytes(const AttnShape& s) { return (static_cast<size_t>(kTail) + 1) * s.ixd * 4; }
+
+bool attn_kv_assemble(const AttnShape& s, const AttnState& st, const AttnSpan* spans, int n_spans, int pg1, uint8_t* dst, std::string& err) {
+    if (pg1 < 0 || pg1 > st.max_ctx / 4) { err = "attn_kv_assemble: pages out of range"; return false; }
+    int edge = 0;   // the pages [0, edge) are covered so far
+    for (int i = 0; i < n_spans; ++i) {
+        const AttnSpan& a = spans[i];
+        if (a.lo > edge || a.lo < edge - 1 || a.hi < a.lo || a.hi > pg1 || !a.data) { err = "attn_kv_assemble: the page ranges do not tile [0, pg1)"; return false; }
+        edge = a.hi;
+    }
+    if (edge != pg1) { err = "attn_kv_assemble: the page ranges do not reach page pg1"; return false; }
+    if (pg1 == 0) return true;
+    const AttnKvLayout full = attn_kv_layout(s, st, 0, pg1);
+    for (int i = 0; i < n_spans; ++i) {
+        const AttnSpan& a = spans[i];
+        if (a.hi == a.lo) continue;
+        const AttnKvLayout seg = attn_kv_layout(s, st, a.lo, a.hi);
+        for (int j = 0; j < full.n_pools; ++j)
+            std::memcpy(dst + full.pool_off[j] + static_cast<size_t>(a.lo) * full.page_bytes[j], a.data + seg.pool_off[j], static_cast<size_t>(a.hi - a.lo) * seg.page_bytes[j]);
+        std::memcpy(dst + full.pooled_off + static_cast<size_t>(a.lo) * full.row_bytes, a.data + seg.pooled_off, static_cast<size_t>(a.hi - a.lo + 1) * seg.row_bytes);
+    }
+    return true;
+}
+
+bool attn_ix_export(const AttnShape& s, const AttnState& st, uint8_t* dst, std::string& err) {
+    uint8_t* p = dst;
+    if (cudaMemcpy(p, st.ix_tail, static_cast<size_t>(kTail) * s.ixd * 4, cudaMemcpyDeviceToHost) != cudaSuccess) { err = "attn_ix_export: the copy failed"; return false; }
+    p += static_cast<size_t>(kTail) * s.ixd * 4;
+    if (cudaMemcpy(p, st.ix_dead, static_cast<size_t>(s.ixd) * 4, cudaMemcpyDeviceToHost) != cudaSuccess) { err = "attn_ix_export: the copy failed"; return false; }
+    return true;
+}
+
+bool attn_ix_import(const AttnShape& s, AttnState& st, const uint8_t* src, std::string& err) {
+    const uint8_t* p = src;
+    if (cudaMemcpy(st.ix_tail, p, static_cast<size_t>(kTail) * s.ixd * 4, cudaMemcpyHostToDevice) != cudaSuccess) { err = "attn_ix_import: the copy failed"; return false; }
+    p += static_cast<size_t>(kTail) * s.ixd * 4;
+    if (cudaMemcpy(st.ix_dead, p, static_cast<size_t>(s.ixd) * 4, cudaMemcpyHostToDevice) != cudaSuccess) { err = "attn_ix_import: the copy failed"; return false; }
+    return true;
 }
 
 }  // namespace strata::q4lite

@@ -4,6 +4,7 @@
 
 #include "q4_glue.hpp"
 #include "q4_mixers.hpp"
+#include "q4_mtp.hpp"
 #include "q4_loop.hpp"
 #include "q4_hc.hpp"
 #include "q4_moe.hpp"
@@ -1117,6 +1118,110 @@ bool Q4Engine::spec_commit(int n_keep, std::string& err) {
     pos_ = I.spec_pos0 + n_keep;
     I.gdn_pos_dirty = true;   // the next graph decode re-syncs the mixers' host position counters
     return true;
+}
+
+// ---- the checkpoint store (q4_ckpt.hpp).  The host image of the carried state: a head, the PLE conv history, the mixers' state (their GDN S and conv histories, the
+// attention layers' indexer tails), the drafter's indexer tail.  The caches (K / V rows, pooled indexer keys) are images of their own: pages of positions.
+namespace {
+constexpr uint32_t kCkptMagic = 0x514b5431u;   // 'QKT1'
+constexpr uint32_t kCkptVersion = 1;
+struct CkptHead { uint32_t magic = 0, version = 0; int32_t pos = 0, ctx[2] = {0, 0}; uint32_t hist_floats = 0, mix_bytes = 0, drafter_bytes = 0; };
+}  // namespace
+
+bool Q4Engine::ckpt_supported() const { return p_ && p_->mix && p_->mix->ckpt_supported() && !p_->loop && p_->nslots == 1; }
+
+bool Q4Engine::ckpt_state_export(std::vector<uint8_t>& host, Q4Mtp* drafter, std::string& err) {
+    Impl& I = *p_;
+    if (!ckpt_supported() || I.spec_open) { err = "ckpt_state_export: not between two requests of one sequence"; return false; }
+    const Q4Cfg& c = m_->cfg;
+    const size_t hist = I.ple_hist ? static_cast<size_t>(c.hcD()) * (c.ple_conv_k - 1) * c.ngram : 0;
+    const size_t nm = I.mix->ckpt_state_bytes(), nd = drafter ? drafter->ckpt_ix_bytes() : 0;
+    CkptHead h;
+    h.magic = kCkptMagic;
+    h.version = kCkptVersion;
+    h.pos = pos_;
+    h.ctx[0] = I.ple_ctx[0];
+    h.ctx[1] = I.ple_ctx[1];
+    h.hist_floats = static_cast<uint32_t>(hist);
+    h.mix_bytes = static_cast<uint32_t>(nm);
+    h.drafter_bytes = static_cast<uint32_t>(nd);
+    host.assign(sizeof h + hist * 4 + nm + nd, 0);
+    uint8_t* p = host.data();
+    std::memcpy(p, &h, sizeof h);
+    p += sizeof h;
+    if (hist && !cu_ok(cudaMemcpy(p, I.ple_hist, hist * 4, cudaMemcpyDeviceToHost), "ckpt: ple_hist", err)) return false;
+    p += hist * 4;
+    if (nm && !I.mix->ckpt_state_export(p, I.s, err)) return false;
+    p += nm;
+    if (nd && !drafter->ckpt_ix_export(p, err)) return false;
+    return true;
+}
+
+size_t Q4Engine::ckpt_kv_bytes(int pg0, int pg1, const Q4Mtp* drafter) const {
+    const Impl& I = *p_;
+    return I.mix->ckpt_kv_bytes(pg0, pg1) + (drafter ? drafter->ckpt_kv_bytes(pg0, pg1) : 0);
+}
+
+bool Q4Engine::ckpt_kv_export(int pg0, int pg1, std::vector<uint8_t>& host, Q4Mtp* drafter, std::string& err) {
+    Impl& I = *p_;
+    if (!ckpt_supported() || I.spec_open) { err = "ckpt_kv_export: not between two requests of one sequence"; return false; }
+    if (pg0 < 0 || pg1 < pg0 || (pg1 > pg0 && pos_ < 4 * pg1 - 3)) { err = "ckpt_kv_export: the sequence has not read pages up to " + std::to_string(pg1); return false; }
+    const size_t nm = I.mix->ckpt_kv_bytes(pg0, pg1), nd = drafter ? drafter->ckpt_kv_bytes(pg0, pg1) : 0;
+    host.assign(nm + nd, 0);
+    if (nm && !I.mix->ckpt_kv_export(pg0, pg1, host.data(), I.s, err)) return false;
+    if (nd && !drafter->ckpt_kv_export(pg0, pg1, host.data() + nm, err)) return false;
+    return true;
+}
+
+bool Q4Engine::ckpt_kv_assemble(const AttnSpan* spans, int n_spans, int pg1, std::vector<uint8_t>& image, Q4Mtp* drafter, std::string& err) {
+    Impl& I = *p_;
+    if (!ckpt_supported() || n_spans < 0 || !spans) { err = "ckpt_kv_assemble: not between two requests of one sequence"; return false; }
+    const size_t nm = I.mix->ckpt_kv_bytes(0, pg1), nd = drafter ? drafter->ckpt_kv_bytes(0, pg1) : 0;
+    image.assign(nm + nd, 0);
+    if (nm && !I.mix->ckpt_kv_assemble(spans, n_spans, pg1, image.data(), err)) return false;
+    if (nd) {   // a segment holds the layers' blocks and then the drafter's: the drafter assembles from its own blocks, behind those of the layers
+        std::vector<AttnSpan> own(static_cast<size_t>(std::max(1, n_spans)));
+        for (int i = 0; i < n_spans; ++i) own[static_cast<size_t>(i)] = AttnSpan{spans[i].lo, spans[i].hi, spans[i].data + I.mix->ckpt_kv_bytes(spans[i].lo, spans[i].hi)};
+        if (!drafter->ckpt_kv_assemble(own.data(), n_spans, pg1, image.data() + nm, err)) return false;
+    }
+    return true;
+}
+
+bool Q4Engine::ckpt_load(const std::vector<uint8_t>& state, int pos, const std::vector<uint8_t>* kv, Q4Mtp* drafter, std::string& err) {
+    Impl& I = *p_;
+    if (!ckpt_supported() || I.spec_open) { err = "ckpt_load: not between two requests of one sequence"; return false; }
+    if (state.size() < sizeof(CkptHead)) { err = "ckpt_load: the state is too short"; return false; }
+    CkptHead h;
+    std::memcpy(&h, state.data(), sizeof h);
+    const Q4Cfg& c = m_->cfg;
+    const size_t hist = I.ple_hist ? static_cast<size_t>(c.hcD()) * (c.ple_conv_k - 1) * c.ngram : 0;
+    const size_t nm = I.mix->ckpt_state_bytes(), nd = drafter ? drafter->ckpt_ix_bytes() : 0;
+    const int pg1 = (pos + 3) / 4;
+    const size_t nmk = I.mix->ckpt_kv_bytes(0, pg1), ndk = drafter ? drafter->ckpt_kv_bytes(0, pg1) : 0;
+    if (h.magic != kCkptMagic || h.version != kCkptVersion || h.pos != pos || pos <= 0 || pos > opt.max_ctx || h.hist_floats != hist || h.mix_bytes != nm || h.drafter_bytes != nd ||
+        state.size() != sizeof h + hist * 4 + nm + nd) {
+        err = "ckpt_load: the state does not fit this engine";
+        return false;
+    }
+    if (kv && (pg1 > opt.max_ctx / 4 || kv->size() != nmk + ndk)) { err = "ckpt_load: the cache image does not fit this engine"; return false; }
+    const uint8_t* p = state.data() + sizeof h;
+    // everything below goes back in place; a failure here leaves a mixed state, which the serve loop treats as fatal
+    if (nm && !I.mix->ckpt_state_import(p + hist * 4, nm, pos, I.s, err)) return false;
+    if (hist && !cu_ok(cudaMemcpyAsync(I.ple_hist, p, hist * 4, cudaMemcpyHostToDevice, I.s), "ckpt: ple_hist", err)) return false;
+    if (nd && !drafter->ckpt_ix_import(p + hist * 4 + nm, err)) return false;
+    if (kv) {
+        if (pg1 > 0 && !I.mix->ensure_ctx(4 * pg1, err)) return false;
+        if (nmk && !I.mix->ckpt_kv_import(0, pg1, kv->data(), I.s, err)) return false;
+        if (ndk && !drafter->ckpt_kv_import(0, pg1, kv->data() + nmk, err)) return false;
+    }
+    pos_ = pos;
+    I.ple_ctx[0] = h.ctx[0];
+    I.ple_ctx[1] = h.ctx[1];
+    I.ids_hist.clear();
+    I.pre_valid = false;   // the prefetched PLE rows were for the resident sequence
+    I.hint.clear();
+    I.gdn_pos_dirty = true;   // the next graph decode re-syncs the mixers' host position counters
+    return cu_ok(cudaStreamSynchronize(I.s), "ckpt_load", err);
 }
 
 }  // namespace strata::q4lite

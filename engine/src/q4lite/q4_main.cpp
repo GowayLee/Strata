@@ -89,13 +89,14 @@ struct Opts {
     int usage_swaps = 64;               // --usage-swaps N: swaps per round of the runtime expert usage tracking (0 = off)
     std::string usage_profile = "auto"; // --usage-profile PATH|auto|off: the per-user profile of the experts the runs really used (auto: STRATA_HOME/q4lite-usage/<model file>.bin)
     long long ram_budget_mib = -1;      // --ram-budget-mib N: pinned RAM the expert tier may hold; the coldest experts beyond it are read from the model file (the SSD tier). -1 auto: physical RAM less --ram-reserve-mib (2 GiB); 0: no limit
+    int ckpt_mib = 0;                  // --conversation-cache-mib N: the checkpoint store's cap of host RAM in MiB (q4_ckpt.hpp: whole sequences kept for prompts that do not extend the resident one); the flag the other engines' conversation cache takes; 0 = off
 };
 
 // flags the app / Control pass that this build does not use yet: value = how many arguments follow (Q4-APP's table ENGINE_FILE_FLAGS and the generic server flags)
 int ignored_flag_arity(const std::string& a) {
     static const struct { const char* f; int n; } tab[] = {
         {"--vision", 1}, {"--loop", 1}, {"--loop-file", 1}, {"--loop-adapter", 1}, {"--loop-passes", 1}, {"--loop-coda", 1}, {"--loop-direct-t1", 0},
-        {"--spec-min-p", 1}, {"--conversation-cache-mib", 1}, {"--threads", 1},   // (--ple-io is a real flag since strp; --batch is --parallel's alias)
+        {"--spec-min-p", 1}, {"--threads", 1},   // (--ple-io is a real flag since strp; --batch is --parallel's alias; --conversation-cache-mib is the checkpoint store's since Q4-CKPT)
         {"--logits-rows", 1}, {"--kv-init", 1}, {"--tail-role-token", 1}, {"--session-save-reclaim", 0}, {"--no-mmap", 0}, {"--ple-ram", 0}};
     for (const auto& t : tab) if (a == t.f) return t.n;
     return -1;
@@ -152,6 +153,7 @@ bool parse_args(int argc, char** argv, Opts& o) {
         else if (a == "--usage-profile") o.usage_profile = next();
         else if (a == "--ram-reserve-mib") g_ram_reserve_mib = static_cast<uint64_t>(std::max<long long>(0, std::atoll(next())));
         else if (a == "--ring-slots") o.ring_slots = std::atoi(next());
+        else if (a == "--conversation-cache-mib") o.ckpt_mib = std::atoi(next());   // the name the other engines' conversation cache takes; here it is the checkpoint store (q4_ckpt.hpp)
         else if (a == "--parallel" || a == "--batch" || a == "--slots") o.parallel = std::atoi(next());   // batch slots (continuous batching); 1 = one request at a time
         else if (a == "--par-test") o.par_test = true;   // --prompts FILE --gen N --parallel P: the prompts alone, then in batch slots together: per-slot ids compared, aggregate tok/s
         else if (a == "--ids") o.ids_csv = next();
@@ -530,6 +532,10 @@ int main(int argc, char** argv) {
             char xb[160];
             std::snprintf(xb, sizeof xb, " vram_experts=%d host_experts=%d embed_host=%d", model.experts_vram, model.experts_host, model.h_embed ? 1 : 0);
             sc.extra_info = xb;
+            if (o.ckpt_mib > 0 && eng.slots() == 1) {
+                sc.ckpt_mib = o.ckpt_mib;
+                sc.extra_info += " ckpt=" + std::to_string(o.ckpt_mib);
+            } else if (o.ckpt_mib > 0) std::fprintf(stderr, "strata-q4-lite: --conversation-cache-mib ignored with --parallel (the batch slots have no checkpoint store)\n");
         }
         if (!o.eos_csv.empty()) sc.eos = parse_ids(o.eos_csv);
         sc.model_base = o.model;
