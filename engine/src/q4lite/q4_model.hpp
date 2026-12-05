@@ -34,6 +34,7 @@ struct HcWeights {
 
 struct GdnLayer {
     DevMat qkv, z, out;              // S6_K [conv_dim, D], S6_K [val_dim, D], S8_K [D, val_dim]
+    DevMat qkvz;                     // [conv_dim + val_dim, D]: qkv and z concatenated (build_merged_projections): one N = 1 GEMV launch instead of two, bit-identical rows
     const float *a = nullptr, *b = nullptr;       // fp32 [vheads, D] (BF16 on file)
     const float *conv = nullptr;                  // fp32 [conv_dim, conv_k]  (HF conv1d.weight [conv_dim,1,k])
     const float *A_log = nullptr, *dt_bias = nullptr, *norm = nullptr;   // [vheads], [vheads], [vdim]
@@ -43,6 +44,7 @@ struct AttnLayer {
     DevMat q, k, v, o;               // q [n_head * 2 * head_dim, D] (per head: query | gate), k/v [kv_dim, D], o [D, q_dim]
     const float *q_norm = nullptr, *k_norm = nullptr;     // F32 [head_dim] raw weights (1 + w applied by the kernel)
     DevMat ix_qk;                    // S8_K [(ix_heads + ix_kv_heads) * ix_dim, D]
+    DevMat qkvi;                     // [2*q_dim + 2*kv_dim + ix_rows, D]: q/k/v/ix_qk concatenated (+ packed copies, build_merged_projections): one N = 1 GEMV launch instead of four, bit-identical rows
     const float *ix_q_ln = nullptr, *ix_k_ln = nullptr;   // F32 [ix_dim]
 };
 
@@ -123,6 +125,10 @@ public:
     bool load(const Q4File& f, const LoadOptions& opt, std::string& err);
     // After load() with load_experts = false: the routed experts, hottest first into a VRAM pool, the rest into pinned host memory (all in VRAM when the budget allows)
     bool load_experts(const Q4File& f, const ExpertPlan& plan, std::string& err);
+    // N = 1 projection fusions: GDN in_proj_qkv + in_proj_z and attention q/k/v/ix_qk as one concatenated matrix each (same code, the
+    // same per-row dot products on the same bytes: the single-token GEMV stays bit-identical, one launch instead of two / four).
+    // Layers whose parts do not match (code / cols / missing packed copy) stay unfused and the mixers fall back to the separate calls.
+    bool build_merged_projections(std::string& err);
     uint64_t expert_vram_bytes = 0, expert_host_bytes = 0;
     int experts_vram = 0, experts_host = 0;
     ExpertTracker* tracker = nullptr;      // set by the elastic tier when the usage tracking is on
@@ -159,6 +165,7 @@ private:
     uint8_t* h_sec4_ = nullptr;        // pinned host block of the experts that do not fit the card (load_experts)
     int device_ = 0;
     std::vector<void*> packed_bufs_;
+    std::vector<void*> merged_bufs_;       // the concatenated projection matrices of build_merged_projections
     const uint8_t** slab_tab_ = nullptr;
     friend struct LoaderImpl;
 };

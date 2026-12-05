@@ -400,6 +400,7 @@ int main(int argc, char** argv) {
         std::printf("%s\n%s\n", kv_el.report().c_str(), el_experts.report().c_str());
         if (!std::getenv("STRATA_Q4_NO_PACK") && model.experts_host == 0 && !model.build_packed_s8(eopt.floor_bytes, err)) { std::fprintf(stderr, "pack: %s\n", err.c_str()); return 1; }
         std::printf("%s, packed S8 copies %.2f GiB%s\n", model.report().c_str(), model.packed_bytes / 1073741824.0, model.h_embed ? ", embed_tokens on the host" : "");
+        if (!model.build_merged_projections(err)) { std::fprintf(stderr, "strata-q4-lite: merged projections unavailable (%s); keeping the separate GEMV launches\n", err.c_str()); err.clear(); }
     } else {
         const uint64_t freeb = q4_free_device_bytes(o.device);
         const uint64_t reserve = o.vram_reserve_mb * (1ull << 20);   // CUDA graphs, driver workspace, fragmentation (and the desktop on a display card)
@@ -414,6 +415,7 @@ int main(int argc, char** argv) {
                     model.experts_host, model.expert_host_bytes / 1073741824.0, how.c_str(), freeb / 1073741824.0);
         if (!std::getenv("STRATA_Q4_NO_PACK") && model.experts_host == 0 && !model.build_packed_s8(reserve, err)) { std::fprintf(stderr, "pack: %s\n", err.c_str()); return 1; }
         std::printf("%s, packed S8 copies %.2f GiB%s\n", model.report().c_str(), model.packed_bytes / 1073741824.0, model.h_embed ? ", embed_tokens on the host" : "");
+        if (!model.build_merged_projections(err)) { std::fprintf(stderr, "strata-q4-lite: merged projections unavailable (%s); keeping the separate GEMV launches\n", err.c_str()); err.clear(); }
     }
 
     // ---- the PLE (engram) table: RAM before the drive.  The experts took their share of the RAM budget first (they are read hundreds of times a token, the table 16 rows); when the table fits what is

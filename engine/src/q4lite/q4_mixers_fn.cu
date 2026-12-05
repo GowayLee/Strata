@@ -66,7 +66,8 @@ public:
         auto al = [](size_t x) { return (x + 255) & ~size_t(255); };
         const size_t M = (size_t) maxn_;
         const size_t proj = al(M * c.conv_dim() * 4) + al(M * c.val_dim() * 4) + 2 * al(M * gs_.hv * 4) + al(M * c.val_dim() * 4) + al(M * 2 * c.q_dim() * 4) + 2 * al(M * c.kv_dim() * 4) +
-                            al(M * as_.ix_width() * 4) + al(M * c.q_dim() * 4) + al(M * c.val_dim() * 4);
+                            al(M * as_.ix_width() * 4) + al(M * c.q_dim() * 4) + al(M * c.val_dim() * 4) +
+                            al(M * (c.conv_dim() + c.val_dim()) * 4) + al(M * (2 * c.q_dim() + 2 * c.kv_dim() + as_.ix_width()) * 4);   // the merged projection rows (pj_qkvz_ / pj_qkvi_)
         const size_t gsc = al(gdn_scratch_bytes(gs_, maxn_)), asc = al(attn_scratch_bytes(as_, maxn_, max_ctx_));
         size_t per_gdn = al(gdn_state_bytes(gs_)) + al(gdn_hist_bytes(gs_)) + al((size_t) gs_.hv * 4) + al(gdn_verify_bytes(gs_));
         ke_ = opt.kv_elastic;
@@ -95,6 +96,8 @@ public:
         pj_k_ = (float*) take((size_t) maxn_ * c.kv_dim() * 4);
         pj_v_ = (float*) take((size_t) maxn_ * c.kv_dim() * 4);
         pj_ix_ = (float*) take((size_t) maxn_ * as_.ix_width() * 4);
+        pj_qkvz_ = (float*) take((size_t) maxn_ * (c.conv_dim() + c.val_dim()) * 4);   // merged GDN in_proj row: [conv_dim | val_dim]
+        pj_qkvi_ = (float*) take((size_t) maxn_ * (2 * c.q_dim() + 2 * c.kv_dim() + as_.ix_width()) * 4);   // merged attention projection row: [q | k | v | ix]
         pj_o_ = (float*) take((size_t) maxn_ * c.q_dim() * 4);
         pj_r_ = (float*) take((size_t) maxn_ * c.val_dim() * 4);
         gdn_assign_scratch(take(gsc));
@@ -401,20 +404,27 @@ public:
         if (N < 1 || N > maxn_) { err = "gdn: N out of range"; return false; }
         const GdnLayer& W = m_->layers[il % nl_].gdn;
         const Q4Cfg& c = m_->cfg;
-        gemv_dense(W.qkv, xr, N, pj_qkv_, c.conv_dim(), s);
-        gemv_dense(W.z, xr, N, pj_z_, c.val_dim(), s);
+        float* qkvp = pj_qkv_, * zp = pj_z_;
+        if (N == 1 && W.qkvz.p) {   // one GEMV launch for in_proj_qkv + in_proj_z (bit-identical rows; the merged row is [conv_dim | val_dim])
+            gemv_dense(W.qkvz, xr, 1, pj_qkvz_, c.conv_dim() + c.val_dim(), s);
+            qkvp = pj_qkvz_;
+            zp = pj_qkvz_ + c.conv_dim();
+        } else {
+            gemv_dense(W.qkv, xr, N, pj_qkv_, c.conv_dim(), s);
+            gemv_dense(W.z, xr, N, pj_z_, c.val_dim(), s);
+        }
         if (N <= 4) gpu::gemv_f32_pair(W.a, W.b, gs_.hv, D_, x, N, pj_a_, pj_b_, s);
         else {
             L::gemv_f32(W.a, gs_.hv, D_, x, N, pj_a_, s);
             L::gemv_f32(W.b, gs_.hv, D_, x, N, pj_b_, s);
         }
         if (verify_mode_ && N <= kGdnVerifyMax) {
-            if (!gdn_verify(gs_, g.w, g.st, gsc_, g.vb, pj_qkv_, pj_z_, pj_a_, pj_b_, N, pj_y_, s, err)) return false;
+            if (!gdn_verify(gs_, g.w, g.st, gsc_, g.vb, qkvp, zp, pj_a_, pj_b_, N, pj_y_, s, err)) return false;
             g.pending = true;
             pending_n_[il] = N;
         } else {
             if (verify_mode_) { err = "gdn: a verify window holds at most 16 tokens"; return false; }
-            if (!gdn_run(gs_, g.w, g.st, gsc_, pj_qkv_, pj_z_, pj_a_, pj_b_, N, pj_y_, s, err)) return false;
+            if (!gdn_run(gs_, g.w, g.st, gsc_, qkvp, zp, pj_a_, pj_b_, N, pj_y_, s, err)) return false;
             pos_[il] = pos0 + N;
         }
         L::fwht128(pj_y_, pj_r_, N, c.val_dim(), s);   // out_proj is stored in the FWHT-128 domain on K
@@ -432,13 +442,19 @@ public:
         if (N < 1 || N > maxn_) { err = "attn: N out of range"; return false; }
         const AttnLayer& W = m_->layers[il % nl_].attn;
         const Q4Cfg& c = m_->cfg;
-        gemv_dense(W.q, xr, N, pj_q_, 2 * c.q_dim(), s);
-        gemv_dense(W.k, xr, N, pj_k_, c.kv_dim(), s);
-        gemv_dense(W.v, xr, N, pj_v_, c.kv_dim(), s);
-        gemv_dense(W.ix_qk, xr, N, pj_ix_, as_.ix_width(), s);
+        float* qp = pj_q_, * kp = pj_k_, * vp = pj_v_, * ip = pj_ix_;
+        if (N == 1 && W.qkvi.qp && W.qkvi.ep) {   // one GEMV launch for q/k/v/ix_qk (bit-identical rows; the merged row is [q | k | v | ix])
+            gemv_dense(W.qkvi, xr, 1, pj_qkvi_, 2 * c.q_dim() + 2 * c.kv_dim() + as_.ix_width(), s);
+            qp = pj_qkvi_; kp = qp + 2 * c.q_dim(); vp = kp + c.kv_dim(); ip = vp + c.kv_dim();
+        } else {
+            gemv_dense(W.q, xr, N, pj_q_, 2 * c.q_dim(), s);
+            gemv_dense(W.k, xr, N, pj_k_, c.kv_dim(), s);
+            gemv_dense(W.v, xr, N, pj_v_, c.kv_dim(), s);
+            gemv_dense(W.ix_qk, xr, N, pj_ix_, as_.ix_width(), s);
+        }
         const bool vm = verify_mode_ && N <= kAttnVerifyMax;
         if (verify_mode_ && !vm) { err = "attn: a verify window holds at most 16 tokens"; return false; }
-        if (!attn_run(as_, a.w, a.st, asc_, pj_q_, pj_k_, pj_v_, pj_ix_, N, pos0, pj_o_, s, err, opt_, vm ? &a.vb : nullptr)) return false;
+        if (!attn_run(as_, a.w, a.st, asc_, qp, kp, vp, ip, N, pos0, pj_o_, s, err, opt_, vm ? &a.vb : nullptr)) return false;
         if (vm) { a.pending = true; pending_n_[il] = N; } else pos_[il] = pos0 + N;
         L::fwht128(pj_o_, pj_r_, N, c.q_dim(), s);
         gemv_dense(W.o, pj_r_, N, y, D_, s);
@@ -463,11 +479,17 @@ public:
         const AttnLayer& W = m_->layers[il % nl_].attn;
         const Q4Cfg& c = m_->cfg;
         (void) x;
-        gemv_dense(W.q, xr, 1, pj_q_, 2 * c.q_dim(), s);
-        gemv_dense(W.k, xr, 1, pj_k_, c.kv_dim(), s);
-        gemv_dense(W.v, xr, 1, pj_v_, c.kv_dim(), s);
-        gemv_dense(W.ix_qk, xr, 1, pj_ix_, as_.ix_width(), s);
-        if (!attn_decode_dev(as_, a.w, a.st, asc_, dec_, pj_q_, pj_k_, pj_v_, pj_ix_, pj_o_, s, err)) return false;
+        float* qp = pj_q_, * kp = pj_k_, * vp = pj_v_, * ip = pj_ix_;
+        if (W.qkvi.qp && W.qkvi.ep) {   // one GEMV launch for q/k/v/ix_qk (bit-identical rows; the merged row is [q | k | v | ix])
+            gemv_dense(W.qkvi, xr, 1, pj_qkvi_, 2 * c.q_dim() + 2 * c.kv_dim() + as_.ix_width(), s);
+            qp = pj_qkvi_; kp = qp + 2 * c.q_dim(); vp = kp + c.kv_dim(); ip = vp + c.kv_dim();
+        } else {
+            gemv_dense(W.q, xr, 1, pj_q_, 2 * c.q_dim(), s);
+            gemv_dense(W.k, xr, 1, pj_k_, c.kv_dim(), s);
+            gemv_dense(W.v, xr, 1, pj_v_, c.kv_dim(), s);
+            gemv_dense(W.ix_qk, xr, 1, pj_ix_, as_.ix_width(), s);
+        }
+        if (!attn_decode_dev(as_, a.w, a.st, asc_, dec_, qp, kp, vp, ip, pj_o_, s, err)) return false;
         L::fwht128(pj_o_, pj_r_, 1, c.q_dim(), s);
         gemv_dense(W.o, pj_r_, 1, y, D_, s);
         return true;
@@ -786,7 +808,7 @@ private:
     void* arena_ = nullptr;
     size_t arena_bytes_ = 0;
     float *pj_qkv_ = nullptr, *pj_z_ = nullptr, *pj_a_ = nullptr, *pj_b_ = nullptr, *pj_y_ = nullptr, *pj_q_ = nullptr, *pj_k_ = nullptr, *pj_v_ = nullptr, *pj_ix_ = nullptr,
-          *pj_o_ = nullptr, *pj_r_ = nullptr;
+          *pj_o_ = nullptr, *pj_r_ = nullptr, *pj_qkvz_ = nullptr, *pj_qkvi_ = nullptr;
 };
 
 }  // namespace

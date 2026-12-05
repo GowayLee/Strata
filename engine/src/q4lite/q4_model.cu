@@ -305,10 +305,82 @@ bool GpuModel::build_packed_s8(uint64_t keep_free, std::string& err) {
     return true;
 }
 
+// The N = 1 decode projections as one launch: GDN in_proj_qkv + in_proj_z and attention q/k/v/ix_qk as one concatenated matrix each
+// (file form, plus the packed copies where the parts have them).  Every output row is the same dot product on the same bytes as with the
+// separate matrices, so the merged GEMV is bit-identical to the two / four launches it replaces; the mixers use the merged matrix for
+// single-token forwards and keep the separate ones for windows, verify and prefill segments.  Test switch: STRATA_Q4_NO_MERGED=1.
+bool GpuModel::build_merged_projections(std::string& err) {
+    if (const char* nm = std::getenv("STRATA_Q4_NO_MERGED")) if (nm[0] == '1') return true;
+    int n_gdn = 0, n_attn = 0;
+    for (Layer& L : layers) {
+        {   // GDN: in_proj_qkv [conv_dim, D] + in_proj_z [val_dim, D], file form only (no packed copies: both read with Ling's gemv_sk)
+            DevMat& a = L.gdn.qkv; DevMat& b = L.gdn.z;
+            if (a.p && b.p && a.code == b.code && a.cols == b.cols && !a.qp && !b.qp) {
+                const size_t rowb = static_cast<size_t>(a.cols / 256) * sk_bytes(a.code);
+                void* buf = nullptr;
+                cudaError_t e = cudaMalloc(&buf, (static_cast<size_t>(a.rows) + b.rows) * rowb);
+                if (e != cudaSuccess) { err = cuda_err(e, "cudaMalloc (merged gdn qkvz)"); return false; }
+                e = cudaMemcpy(buf, a.p, static_cast<size_t>(a.rows) * rowb, cudaMemcpyDeviceToDevice);
+                if (e != cudaSuccess) { err = cuda_err(e, "cudaMemcpy D2D (merged gdn qkvz)"); return false; }
+                e = cudaMemcpy(static_cast<char*>(buf) + static_cast<size_t>(a.rows) * rowb, b.p, static_cast<size_t>(b.rows) * rowb, cudaMemcpyDeviceToDevice);
+                if (e != cudaSuccess) { err = cuda_err(e, "cudaMemcpy D2D (merged gdn qkvz)"); return false; }
+                merged_bufs_.push_back(buf);
+                DevMat& m = L.gdn.qkvz;
+                m.p = static_cast<const uint8_t*>(buf);
+                m.code = a.code; m.rows = a.rows + b.rows; m.cols = a.cols;
+                s8f_skip().insert(m.p);   // the parts read the file form (gemv_sk): the merged matrix keeps that path
+                ++n_gdn;
+            }
+        }
+        {   // attention: q [2*q_dim, D], k / v [kv_dim, D], ix_qk [ix_rows, D], S8_K with packed copies (both read with gemv_s8_split)
+            DevMat* parts[4] = {&L.attn.q, &L.attn.k, &L.attn.v, &L.attn.ix_qk};
+            bool ok = true;
+            for (const DevMat* m : parts) ok = ok && m->p && m->qp && m->ep && m->code == parts[0]->code && m->cols == parts[0]->cols;
+            if (ok) {
+                const int cols = parts[0]->cols;
+                int rows = 0;
+                for (const DevMat* m : parts) rows += m->rows;
+                const size_t rowb = static_cast<size_t>(cols / 256) * sk_bytes(parts[0]->code);
+                const size_t qb = static_cast<size_t>(rows) * cols, eb = static_cast<size_t>(rows) * (cols / 64) * 4;
+                void* fbuf = nullptr;
+                cudaError_t e = cudaMalloc(&fbuf, static_cast<size_t>(rows) * rowb);
+                if (e != cudaSuccess) { err = cuda_err(e, "cudaMalloc (merged attn qkvi)"); return false; }
+                void* pbuf = nullptr;
+                e = cudaMalloc(&pbuf, qb + eb);
+                if (e != cudaSuccess) { err = cuda_err(e, "cudaMalloc (merged attn qkvi packed)"); return false; }
+                size_t froff = 0, qoff = 0, eoff = 0;   // the packed layout is row-major codes [rows][cols] + scales [rows][cols / 64]: concatenation keeps every part's rows
+                for (const DevMat* m : parts) {
+                    const size_t fr = static_cast<size_t>(m->rows) * rowb, q = static_cast<size_t>(m->rows) * cols, ebm = static_cast<size_t>(m->rows) * (cols / 64) * 4;
+                    e = cudaMemcpy(static_cast<char*>(fbuf) + froff, m->p, fr, cudaMemcpyDeviceToDevice);
+                    if (e != cudaSuccess) { err = cuda_err(e, "cudaMemcpy D2D (merged attn qkvi)"); return false; }
+                    e = cudaMemcpy(static_cast<char*>(pbuf) + qoff, m->qp, q, cudaMemcpyDeviceToDevice);
+                    if (e != cudaSuccess) { err = cuda_err(e, "cudaMemcpy D2D (merged attn qkvi codes)"); return false; }
+                    e = cudaMemcpy(static_cast<char*>(pbuf) + qb + eoff, m->ep, ebm, cudaMemcpyDeviceToDevice);
+                    if (e != cudaSuccess) { err = cuda_err(e, "cudaMemcpy D2D (merged attn qkvi scales)"); return false; }
+                    froff += fr; qoff += q; eoff += ebm;
+                }
+                merged_bufs_.push_back(fbuf);
+                merged_bufs_.push_back(pbuf);
+                DevMat& m = L.attn.qkvi;
+                m.p = static_cast<const uint8_t*>(fbuf);
+                m.code = parts[0]->code; m.rows = rows; m.cols = cols;
+                m.qp = static_cast<const int8_t*>(pbuf);
+                m.ep = reinterpret_cast<const float*>(static_cast<const uint8_t*>(pbuf) + qb);
+                ++n_attn;
+            }
+        }
+    }
+    cudaDeviceSynchronize();
+    std::printf("merged projections: %d gdn qkvz, %d attn qkvi\n", n_gdn, n_attn);
+    return true;
+}
+
 void GpuModel::release() {
     for (void* p : packed_bufs_) cudaFree(p);
     packed_bufs_.clear();
     packed_bytes = 0;
+    for (void* p : merged_bufs_) cudaFree(p);
+    merged_bufs_.clear();
     if (arena_) cudaFree(arena_);
     if (sec4_) cudaFree(sec4_);
     if (d_experts) cudaFree(d_experts);
