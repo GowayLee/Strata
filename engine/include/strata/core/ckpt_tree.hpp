@@ -154,8 +154,10 @@ public:
     bool has_tool_response(const int32_t* ids, int64_t a, int64_t b) const;
 
     /// §4, a request arrives at `n` (nullptr: there is no node at its attach position): the unmarked nodes above it
-    /// are cleared, and it is marked when the request goes on from it with no tool result
-    void on_request(CkptVertex* n, bool continues_after, bool tool_response);
+    /// are cleared, and it is marked when the request goes on from it with no tool result.  A marked node that the
+    /// path's cap lets go of (§7.3) is none of them: `on_cap` hears of each one, at its position
+    void on_request(CkptVertex* n, bool continues_after, bool tool_response,
+                    const std::function<void(int64_t)>& on_cap = nullptr);
 
     /// `n` and its ancestors, `n` first, up to (not including) the tree's root
     static void ancestors(CkptVertex* n, std::vector<CkptVertex*>& out);
@@ -185,8 +187,8 @@ private:
         const Time t = now();
         for (CkptVertex* a = v; a != nullptr; a = a->parent) a->used = t;
     }
-    /// No path holds more than `marked_cap_` marked nodes: the oldest one but `n` itself goes
-    void cap_marked(CkptVertex* n);
+    /// No path holds more than `marked_cap_` marked nodes: the oldest one but `n` itself goes, and `on_cap` hears of it
+    void cap_marked(CkptVertex* n, const std::function<void(int64_t)>& on_cap);
     /// One tail by §7's order; false: no tail may go
     bool prune_one(const std::function<void(const PruneInfo&)>* on_prune);
     /// The vertices from `leaf` up to (not including) `stop` go; what they held, in bytes
@@ -281,19 +283,20 @@ inline bool CkptTree::has_tool_response(const int32_t* ids, int64_t a, int64_t b
     return false;
 }
 
-inline void CkptTree::on_request(CkptVertex* n, bool continues_after, bool tool_response) {
+inline void CkptTree::on_request(CkptVertex* n, bool continues_after, bool tool_response,
+                                 const std::function<void(int64_t)>& on_cap) {
     if (n == nullptr || n->parent == nullptr) return;
     for (CkptVertex* a = n->parent; a != nullptr && a->parent != nullptr; a = a->parent)
         if (!a->marked) clear(a);
     if (continues_after && !tool_response) n->marked = true;
     if (n->marked) {   // used as a branch point now: its mark counts from here
         n->marked_at = now();
-        cap_marked(n);
+        cap_marked(n, on_cap);
     }
     touch(n);
 }
 
-inline void CkptTree::cap_marked(CkptVertex* n) {
+inline void CkptTree::cap_marked(CkptVertex* n, const std::function<void(int64_t)>& on_cap) {
     size_t count = 0;
     for (CkptVertex* a = n; a != nullptr && a->parent != nullptr; a = a->parent) count += a->marked ? 1 : 0;
     // the path's first node (a system prompt's root) is never the one to go: every new chat of that client mounts it
@@ -303,6 +306,7 @@ inline void CkptTree::cap_marked(CkptVertex* n) {
             if (a->marked && a != n && (oldest == nullptr || a->marked_at < oldest->marked_at)) oldest = a;
         if (oldest == nullptr) break;
         clear(oldest);
+        if (on_cap) on_cap(oldest->pos);
         --count;
     }
 }

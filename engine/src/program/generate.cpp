@@ -20186,20 +20186,27 @@ int main(int argc, char** argv) {
                 }
                 // §4, at the request's arrival: the unmarked nodes above the one it mounts through are cleared, and
                 // that one is marked when the request goes on from it with something that is not a tool result
-                // (a <tool_response>, or a turn of the tool role: the Qwen4 template's form)
+                // (a <tool_response>, or a turn of the tool role: the Qwen4 template's form).  A marked node the path's
+                // cap lets go of (§7.3) is counted apart: it has its own line below
                 const size_t nodes_before = ckpt_tree.stats().nodes;
                 const bool tree_tool_turn = tree_node != nullptr &&
                     (ckpt_tree.has_tool_response(tree_ids.data(), tree_node->pos, n) ||
                      ckpt_tree_turn_role(tree_ids.data(), tree_node->pos, n, o.turn_token, ckpt_tree_tool_roles_env()));
-                ckpt_tree.on_request(tree_node, tree_node != nullptr && n > tree_node->pos, tree_tool_turn);
+                std::vector<int64_t> capped;   // the marks the path's cap let go of (§7.3), the oldest first
+                ckpt_tree.on_request(tree_node, tree_node != nullptr && n > tree_node->pos, tree_tool_turn,
+                                     [&](int64_t pos) { capped.push_back(pos); });
                 ckpt_tree.set_tip(from_live ? tree_res : tree_node);
                 const strata::core::CkptTree::Stats st = ckpt_tree.stats();
+                const size_t cleared = nodes_before - st.nodes - capped.size();
                 std::fprintf(stderr, "strata serve: ckpt tree: a request of %lld tokens mounts %s (reused %lld; the cells agree "
                                      "to %lld); %zu node%s cleared%s; tree: %zu vertices, %zu nodes, %zu marked, %lld MiB\n",
                              (long long) n, from_live ? "the session's end" : tree_node != nullptr ? "a node" : "nothing: read from token 0",
-                             (long long) resume, (long long) tree_common, nodes_before - st.nodes, nodes_before - st.nodes == 1 ? "" : "s",
+                             (long long) resume, (long long) tree_common, cleared, cleared == 1 ? "" : "s",
                              tree_tool_turn ? "; a tool-result turn, its node stays unmarked" : "",
                              st.vertices, st.nodes, st.marked, (long long) (st.bytes >> 20));
+                for (const int64_t pos : capped)
+                    std::fprintf(stderr, "strata serve: ckpt tree: the path keeps at most %zu marked nodes: the mark at %lld goes "
+                                         "(the oldest but the request's own)\n", ckpt_tree_marked_cap_env(), (long long) pos);
             }
 #ifdef STRATA_WITH_LOOP
             if (!ckpt_tree_on && o.prompt_cache > 0 && want_cvec == cvec_cached && want_loop_key == loop_key_cached) {

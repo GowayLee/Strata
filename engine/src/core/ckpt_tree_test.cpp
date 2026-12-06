@@ -46,6 +46,7 @@ struct Sim {
     Seq held, prompt;
     CkptVertex* attach = nullptr;  // the node the request mounted through (nullptr: from token 0)
     int dropped = 0;               // node states the tree let go of
+    std::vector<int64_t> capped;   // the marked nodes the path's cap let go of, as the serve loop hears of them
 
     Sim() {
         tree.set_tool_response(kToolResponse);
@@ -90,7 +91,8 @@ struct Sim {
             tree.set_tip(attach);
         }
         const int64_t from = attach != nullptr ? attach->pos : 0;
-        tree.on_request(attach, attach != nullptr && n > attach->pos, tree.has_tool_response(tokens.data(), from, n));
+        tree.on_request(attach, attach != nullptr && n > attach->pos, tree.has_tool_response(tokens.data(), from, n),
+                        [&](int64_t pos) { capped.push_back(pos); });
     }
     /// The request's reply of `gen` tokens and its end: the generation-end capture, then the session holds it all
     Seq end(size_t gen) {
@@ -387,6 +389,8 @@ void marked_cap() {
     check(list(s.marked_of(g[5])) == "50 145", "marked cap: the root and the last marked node (" + list(s.marked_of(g[5])) + ")");
     check(root->has_state && root->marked, "marked cap: the path's first node is never the one to go");
     check(!g[3]->has_state && g[3]->kv != nullptr, "marked cap: the oldest mark lost its state and kept its K/V");
+    check(list(s.capped) == "105 115 125 135",
+          "marked cap: the serve loop hears of each one, the oldest mark each time (" + list(s.capped) + ")");
     check(s.holds(g[5], 105) && s.holds(g[5], 50), "marked cap: the path's K/V is whole to the root");
 }
 
