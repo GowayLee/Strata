@@ -3,6 +3,7 @@
 #include "strata/kernels/kv_fp8.hpp"
 #include "conversation_checked.hpp"
 #include "conversation_copy.hpp"
+#include "conversation_layers.hpp"
 #include "conversation_trace.hpp"
 #include <cuda_runtime.h>
 
@@ -1254,6 +1255,327 @@ void conversation_park_join_for(const SavedConversation& image) {
     if (park_trace() && park_vram_budget() != 0)
         std::fprintf(stderr, "strata parktrace: kv restore: %zu of %zu layers from the slot\n", hits, image.kv.size());
     if (hits < image.kv.size()) conversation_park_join();
+}
+
+// ---- ckpt-tree v2 (ckpt_tree.hpp): the K/V of a branch ------------------------------------------------------
+namespace {
+// Where a branch's cells and rows sit in a layer's pool and in its buffers: parts 0..3 by page (the pool is
+// [page][kv_head][page_size][head_dim], so a page is one span), part 4 (the indexer's pooled rows) by row.
+struct RangeLayout {
+    int format = 0;
+    int64_t heads = 0, head_dim = 0, page_size = 0, idx_dim = 0;
+    int64_t page0 = 0, page1 = 0, row0 = 0, row1 = 0;
+    std::array<size_t, 5> unit_bytes{};   // of one page (parts 0..3) or of one row (part 4)
+    std::array<size_t, 5> bytes{};        // what the branch holds of each part
+};
+
+const QsaState& range_layer(const SessionState& ss, const QsaState* draft, size_t i) {
+    return i < conversation_detail::owned_qsa(ss) ? conversation_detail::owned(ss, i) : *draft;
+}
+std::array<ConversationBuffer*, 5> range_buffers(ConversationKv& k) {
+    return {&k.k, &k.v, &k.k_scale, &k.v_scale, &k.pooled};
+}
+std::array<const ConversationBuffer*, 5> range_buffers(const ConversationKv& k) {
+    return {&k.k, &k.v, &k.k_scale, &k.v_scale, &k.pooled};
+}
+
+// The branch of cells [from, upto): pages [from / page, ceil(upto / page)) and, where the layer has an indexer, the
+// rows [from / block, upto / block).  The row a position ends in is the indexer's moving spare row: the checkpoint
+// restore rebuilds it, so no branch holds it.
+bool range_layout(const QsaState& st, const ModelGeometry& g, int64_t from, int64_t upto, bool index, RangeLayout& r,
+                  std::string& error) {
+    Layout l{};
+    if (!layout(st, g, upto, index, l, error) || !valid(st, l, upto, error)) return false;
+    const int64_t page = l.page_size, block = strata::kernels::qsa_real_shapes().idx_block;
+    r = RangeLayout{};
+    r.format = l.format;
+    r.heads = g.n_head_kv;
+    r.head_dim = g.head_dim;
+    r.page_size = page;
+    r.idx_dim = g.idx_key_dim;
+    r.page0 = from / page;
+    r.page1 = (upto + page - 1) / page;
+    if (index) { r.row0 = from / block; r.row1 = upto / block; }
+    const std::array<size_t, 5> sizes = {l.data, l.value_data, l.scales, l.value_scales, l.pooled};
+    const std::array<int64_t, 5> units = {l.cells, l.cells, l.cells, l.cells, l.pooled_rows};   // of one cell, of one row
+    for (size_t k = 0; k < sizes.size(); ++k) {
+        if (sizes[k] == 0) continue;
+        if (units[k] <= 0 || sizes[k] % (size_t) units[k] != 0) {
+            error = "conversation snapshot: a K/V range is not whole pages";
+            return false;
+        }
+        const size_t per = sizes[k] / (size_t) units[k];   // of one cell (parts 0..3) or of one row (part 4)
+        if (k < 4 && per > SIZE_MAX / (size_t) page) {
+            error = "conversation snapshot: K/V range byte count overflow";
+            return false;
+        }
+        r.unit_bytes[k] = k < 4 ? per * (size_t) page : per;
+    }
+    if (r.page1 <= r.page0 || r.row1 < r.row0 || r.row1 > l.pooled_rows) {
+        error = "conversation snapshot: invalid K/V range";
+        return false;
+    }
+    for (size_t k = 0; k < sizes.size(); ++k)
+        r.bytes[k] = (size_t) (k < 4 ? r.page1 - r.page0 : r.row1 - r.row0) * r.unit_bytes[k];
+    return true;
+}
+
+// One copy on the private copy stream; the caller waits for the stream once everything is queued
+bool range_put(void* dst, const void* src, size_t n, std::string& error) {
+    if (n == 0) return true;
+    if (src == nullptr || dst == nullptr) { error = "conversation snapshot: missing state buffer"; return false; }
+    const cudaError_t e = conversation_detail::copy_nonblocking(dst, src, n, true);
+    if (e == cudaSuccess) return true;
+    error = std::string("conversation snapshot range copy: ") + cudaGetErrorString(e);
+    return false;
+}
+
+// A root path's branches checked against the session and laid out, before anything is read or written
+bool path_layouts(const std::vector<const ConversationKvRange*>& path, const SessionState& ss, const ModelGeometry& g,
+                  const QsaState* draft, std::vector<std::vector<RangeLayout>>& rl, std::string& error) {
+    const size_t owned = conversation_detail::owned_qsa(ss);
+    const size_t layers = owned + (draft != nullptr ? 1 : 0);
+    const auto s = strata::kernels::qsa_real_shapes();
+    if (layers == 0 || path.empty()) {
+        error = "conversation snapshot: invalid K/V path";
+        return false;
+    }
+    rl.assign(path.size(), std::vector<RangeLayout>(layers));
+    for (size_t r = 0; r < path.size(); ++r) {
+        if (path[r] == nullptr || path[r]->layers.size() != layers) {
+            error = "conversation snapshot: invalid K/V path";
+            return false;
+        }
+        const ConversationKvRange& range = *path[r];
+        for (size_t i = 0; i < layers; ++i) {
+            const bool index = i < owned;
+            RangeLayout& l = rl[r][i];
+            if (!range_layout(range_layer(ss, draft, i), g, range.cell_lo, range.cell_hi, index, l, error)) return false;
+            const ConversationKv& k = range.layers[i];
+            // the pages are laid out from the range's own ends; its rows are the indexer's completed ones, which stop
+            // short of the last page's end when the capture was not on a block's boundary (a layer without an indexer
+            // holds none, whatever the range's row bounds say)
+            bool rows_ok = true;
+            if (index) {
+                rows_ok = range.row_lo >= 0 && range.row_lo >= l.row0 && range.row_hi >= range.row_lo && range.row_hi <= l.row1 &&
+                          l.unit_bytes[4] > 0;
+                l.row0 = range.row_lo;
+                l.row1 = range.row_hi;
+                l.bytes[4] = rows_ok ? (size_t) (l.row1 - l.row0) * l.unit_bytes[4] : SIZE_MAX;
+            }
+            if (!rows_ok || l.page0 * s.page_size != range.cell_lo || k.format != l.format ||
+                k.heads != l.heads || k.head_dim != l.head_dim || k.page_size != l.page_size || k.idx_dim != l.idx_dim) {
+                error = "conversation snapshot: incompatible K/V range (branch " + std::to_string(r) + ", layer " +
+                        std::to_string(i) + ": cells [" + std::to_string(range.cell_lo) + ", " +
+                        std::to_string(range.cell_hi) + "), rows [" + std::to_string(range.row_lo) + ", " +
+                        std::to_string(range.row_hi) + "), format " + std::to_string(k.format) + "/" +
+                        std::to_string(l.format) + ")";
+                return false;
+            }
+            const auto buf = range_buffers(k);
+            for (size_t p = 0; p < buf.size(); ++p)
+                if (buf[p]->size() != l.bytes[p]) {
+                    error = "conversation snapshot: invalid K/V payload size (branch " + std::to_string(r) + ", layer " +
+                            std::to_string(i) + ", part " + std::to_string(p) + ": " + std::to_string(buf[p]->size()) +
+                            " of " + std::to_string(l.bytes[p]) + ")";
+                    return false;
+                }
+        }
+    }
+    return true;
+}
+} // namespace
+
+size_t conversation_kv_range_bytes(const SessionState& ss, const ModelGeometry& g, const QsaState* draft, int64_t cells,
+                                   std::string& error) {
+    const size_t owned = conversation_detail::owned_qsa(ss);
+    const size_t layers = owned + (draft != nullptr ? 1 : 0);
+    const auto s = strata::kernels::qsa_real_shapes();
+    if (layers == 0 || cells < 0) { error = "conversation snapshot: invalid K/V range"; return SIZE_MAX; }
+    // the branch's first page is the one before's last and its last page may hold one cell: one of each spare
+    const int64_t pages = cells / s.page_size + 2, rows = cells / s.idx_block + 2;
+    size_t total = 0;
+    for (size_t i = 0; i < layers; ++i) {
+        RangeLayout l;
+        if (!range_layout(range_layer(ss, draft, i), g, 0, s.page_size, i < owned, l, error)) return SIZE_MAX;
+        for (size_t k = 0; k < l.unit_bytes.size(); ++k) {
+            if (l.unit_bytes[k] == 0) continue;
+            const size_t n = (size_t) (k < 4 ? pages : rows) * l.unit_bytes[k];
+            if (n / l.unit_bytes[k] != (size_t) (k < 4 ? pages : rows) || !conversation_detail::add(total, n)) {
+                error = "conversation snapshot: K/V range byte count overflow";
+                return SIZE_MAX;
+            }
+        }
+    }
+    return total;
+}
+
+bool conversation_kv_range_save(ConversationKvRange& range, const SessionState& ss, const ModelGeometry& g,
+                                const QsaState* draft, int64_t from, int64_t upto, std::string& error) {
+    const size_t owned = conversation_detail::owned_qsa(ss);
+    const size_t layers = owned + (draft != nullptr ? 1 : 0);
+    const auto s = strata::kernels::qsa_real_shapes();
+    if (layers == 0 || from < 0 || upto <= from) { error = "conversation snapshot: invalid K/V range"; return false; }
+    ConversationKvRange out;   // built whole and moved at the end: a failure leaves no half branch
+    out.cell_lo = (from / s.page_size) * s.page_size;
+    out.cell_hi = ((upto + s.page_size - 1) / s.page_size) * s.page_size;
+    out.row_lo = from / s.idx_block;
+    out.row_hi = upto / s.idx_block;
+    std::vector<RangeLayout> rl(layers);
+    out.layers.resize(layers);
+    for (size_t i = 0; i < layers; ++i) {
+        const bool index = i < owned;
+        // the layout takes the branch's true end: its pages round it up, its rows are the completed ones only
+        if (!range_layout(range_layer(ss, draft, i), g, out.cell_lo, upto, index, rl[i], error)) return false;
+        ConversationKv& k = out.layers[i];
+        k.format = rl[i].format;
+        k.cells = out.cell_hi - out.cell_lo;
+        k.heads = rl[i].heads;
+        k.head_dim = rl[i].head_dim;
+        k.page_size = s.page_size;
+        k.pooled_rows = index ? out.row_hi - out.row_lo : 0;
+        k.idx_dim = rl[i].idx_dim;
+        const auto buf = range_buffers(k);
+        for (size_t p = 0; p < buf.size(); ++p) buf[p]->resize_for_overwrite(rl[i].bytes[p]);   // every byte is written below
+    }
+    cudaStream_t stream = nullptr;
+    cudaError_t e = conversation_detail::private_stream(stream);
+    if (e != cudaSuccess) { error = std::string("conversation snapshot range copy: ") + cudaGetErrorString(e); return false; }
+    bool ok = true;
+    for (size_t i = 0; ok && i < layers; ++i) {
+        const bool index = i < owned;
+        const auto src = pools(range_layer(ss, draft, i));
+        const auto buf = range_buffers(out.layers[i]);
+        for (size_t p = 0; ok && p < buf.size(); ++p) {
+            const int64_t first = p < 4 ? rl[i].page0 : (index ? rl[i].row0 : 0);
+            const uint8_t* in_pool = src[p] != nullptr
+                ? static_cast<const uint8_t*>(src[p]) + (size_t) first * rl[i].unit_bytes[p] : nullptr;
+            ok = buf[p]->visit(0, rl[i].bytes[p], [&](uint8_t* dst, size_t n, size_t at) {
+                return range_put(dst, in_pool != nullptr ? in_pool + at : nullptr, n, error);
+            });
+        }
+    }
+    e = cudaStreamSynchronize(stream);   // after a failed queue too: nothing may still write into what is dropped
+    if (!ok) return false;
+    if (e != cudaSuccess) { error = std::string("conversation snapshot range copy: ") + cudaGetErrorString(e); return false; }
+    // the last page's cells past `upto` were not written on this path: zeros on the host, the same on every path
+    // (the request that mounts the branch writes them from `upto` on)
+    if (out.cell_hi != upto) {
+        const int64_t spare = out.cell_hi - upto, first = upto - out.cell_lo;
+        for (size_t i = 0; i < layers; ++i)
+            for (size_t p = 0; p < 4; ++p) {
+                if (rl[i].bytes[p] == 0) continue;
+                // a page is [kv_head][page_size][one cell of that head]: head_dim bytes, or the scale groups' two each
+                const size_t per_cell = rl[i].unit_bytes[p] / (size_t) s.page_size / (size_t) rl[i].heads;
+                const auto buf = range_buffers(out.layers[i]);
+                for (int64_t h = 0; h < rl[i].heads; ++h) {
+                    const size_t at = (((size_t) (first / s.page_size) * (size_t) rl[i].heads + (size_t) h) *
+                                           (size_t) s.page_size + (size_t) (first % s.page_size)) * per_cell;
+                    ok = buf[p]->visit(at, (size_t) spare * per_cell, [](uint8_t* dst, size_t n, size_t) {
+                        std::memset(dst, 0, n);
+                        return true;
+                    });
+                    if (!ok) { error = "conversation snapshot: invalid K/V range"; return false; }
+                }
+            }
+    }
+    range = std::move(out);
+    return true;
+}
+
+ConversationRestore conversation_kv_path_restore(const std::vector<const ConversationKvRange*>& path,
+                                                 const SessionState& ss, const ModelGeometry& g,
+                                                 const QsaState* draft, int64_t from, int64_t upto, std::string& error) {
+    const size_t owned = conversation_detail::owned_qsa(ss);
+    const size_t layers = owned + (draft != nullptr ? 1 : 0);
+    const auto s = strata::kernels::qsa_real_shapes();
+    std::vector<std::vector<RangeLayout>> rl;   // the whole path is checked against the session before anything is written
+    if (from < 0 || upto < 0 || !path_layouts(path, ss, g, draft, rl, error)) return ConversationRestore::invalid;
+    // the common prefix covers the node (§6, first row): the cells hold every K/V the request goes on from, as they
+    // were computed - nothing is moved, not even the page `from` is in (its cells below `from` are this prompt's own)
+    if (from >= upto) return ConversationRestore::restored;
+    cudaStream_t stream = nullptr;
+    cudaError_t e = conversation_detail::private_stream(stream);
+    if (e != cudaSuccess) {
+        error = std::string("conversation snapshot range copy: ") + cudaGetErrorString(e);
+        return ConversationRestore::transfer_failed;
+    }
+    bool ok = true;
+    for (size_t r = 0; ok && r < path.size(); ++r) {   // the tree's root first: where branches overlap, a later one wins
+        for (size_t i = 0; ok && i < layers; ++i) {
+            const RangeLayout& l = rl[r][i];
+            const auto dst = pools(range_layer(ss, draft, i));
+            const auto buf = range_buffers(path[r]->layers[i]);
+            for (size_t p = 0; ok && p < buf.size(); ++p) {
+                const int64_t first0 = p < 4 ? l.page0 : l.row0, last = p < 4 ? l.page1 : l.row1;
+                const int64_t at = std::max(first0, p < 4 ? from / s.page_size : from / s.idx_block);
+                if (at >= last) continue;
+                const size_t off = (size_t) (at - first0) * l.unit_bytes[p], n = (size_t) (last - at) * l.unit_bytes[p];
+                uint8_t* in_pool = dst[p] != nullptr ? static_cast<uint8_t*>(dst[p]) + (size_t) at * l.unit_bytes[p] : nullptr;
+                ok = buf[p]->visit(off, n, [&](const uint8_t* src, size_t cnt, size_t pos) {
+                    return range_put(in_pool != nullptr ? in_pool + (pos - off) : nullptr, src, cnt, error);
+                });
+            }
+        }
+    }
+    e = cudaStreamSynchronize(stream);
+    if (!ok) return ConversationRestore::transfer_failed;
+    if (e != cudaSuccess) {
+        error = std::string("conversation snapshot range copy: ") + cudaGetErrorString(e);
+        return ConversationRestore::transfer_failed;
+    }
+    // the draft ring and the streamed layers' slots still hold the outgoing path: from the host copies again
+    for (size_t i = 0; i < layers; ++i) {
+        const QsaState& st = range_layer(ss, draft, i);
+        if (st.kv_mode != 0 && !refresh_residency(st, g, path.back()->cell_hi, error)) return ConversationRestore::transfer_failed;
+    }
+    return ConversationRestore::restored;
+}
+
+bool conversation_kv_path_verify(const std::vector<const ConversationKvRange*>& path, const SessionState& ss,
+                                 const ModelGeometry& g, const QsaState* draft, int64_t from, int64_t upto,
+                                 int64_t& cells, int64_t& rows, std::string& error) {
+    cells = rows = 0;
+    const size_t owned = conversation_detail::owned_qsa(ss);
+    const size_t layers = owned + (draft != nullptr ? 1 : 0);
+    const auto s = strata::kernels::qsa_real_shapes();
+    std::vector<std::vector<RangeLayout>> rl;
+    if (from < 0 || upto < 0 || !path_layouts(path, ss, g, draft, rl, error)) return false;
+    if (from >= upto) return true;
+    std::vector<uint8_t> buf;
+    for (size_t i = 0; i < layers; ++i) {
+        const auto dst = pools(range_layer(ss, draft, i));
+        std::array<int64_t, 5> deeper;   // what the branches below already hold: a branch is read to there
+        deeper.fill(std::numeric_limits<int64_t>::max());
+        for (size_t r = path.size(); r-- > 0;) {   // the deepest first: where branches overlap it wrote last, so it is what the cells equal
+            const RangeLayout& l = rl[r][i];
+            const auto src = range_buffers(path[r]->layers[i]);
+            for (size_t p = 0; p < src.size(); ++p) {
+                const int64_t first0 = p < 4 ? l.page0 : l.row0, last = p < 4 ? l.page1 : l.row1;
+                const int64_t at = std::max(first0, p < 4 ? from / s.page_size : from / s.idx_block);
+                const int64_t end = std::min(last, deeper[p]);
+                if (at >= end) continue;
+                deeper[p] = at;
+                if (dst[p] == nullptr) { error = "conversation snapshot: missing state buffer"; return false; }
+                const size_t off = (size_t) (at - first0) * l.unit_bytes[p], n = (size_t) (end - at) * l.unit_bytes[p];
+                const uint8_t* dev = static_cast<const uint8_t*>(dst[p]) + (size_t) at * l.unit_bytes[p];
+                if (!src[p]->visit(off, n, [&](const uint8_t* host, size_t cnt, size_t pos) {
+                        buf.resize(cnt);
+                        if (!transfer(buf.data(), dev + (pos - off), cnt, error)) return false;
+                        if (std::memcmp(buf.data(), host, cnt) == 0) return true;
+                        size_t k = 0;
+                        while (k < cnt && buf[k] == host[k]) ++k;
+                        error = "conversation snapshot: the restored K/V bytes differ (branch " + std::to_string(r) + ", layer " +
+                                std::to_string(i) + ", part " + std::to_string(p) + ": byte " + std::to_string(pos - off + k) +
+                                " of the branch)";
+                        return false;
+                    })) return false;
+                if (i == 0 && p == 0) cells += end - at;   // (of one layer: its cells, its pooled rows)
+                if (i == 0 && p == 4) rows += end - at;
+            }
+        }
+    }
+    return true;
 }
 
 } // namespace strata::core

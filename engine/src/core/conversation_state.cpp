@@ -1,6 +1,7 @@
 #include "strata/core/conversation_snapshot.hpp"
 #include "conversation_checked.hpp"
 #include "conversation_copy.hpp"
+#include "conversation_layers.hpp"
 #include "conversation_trace.hpp"
 #ifdef STRATA_WITH_LOOP
 #include "strata/kernels/loop_adapter.hpp"
@@ -50,10 +51,9 @@ bool copy(void* dst, const void* src, size_t bytes, std::string& error, bool que
     return false;
 }
 
-// The session's carve (#216): `qsa_states` keeps global ordinals and holds the owned ones
-// [qsa_ord0, qsa_ord0 + qsa_alloc); `gdn_state` holds `gdn_alloc` rows. A whole-model session owns every layer.
-size_t owned_qsa(const SessionState& ss) { return (size_t) std::max<int64_t>(ss.qsa_alloc, 0); }
-const QsaState& owned(const SessionState& ss, size_t j) { return ss.qsa_states[(size_t) ss.qsa_ord0 + j]; }
+// The session's carve (#216) is conversation_layers.hpp's (the K/V ranges of ckpt_tree.hpp read it too)
+using conversation_detail::owned;
+using conversation_detail::owned_qsa;
 
 bool image_keys(const std::vector<ConversationImageKey>& images, size_t tokens) {
     int64_t previous = -1;
@@ -472,6 +472,49 @@ bool conversation_checkpoint_restore(const ConversationCheckpoint& c, SessionSta
     const size_t tokens = c.ids.size();
     ss.ple_prev[0] = tokens >= 2 ? c.ids[tokens - 2] : -1;
     ss.ple_prev[1] = tokens >= 1 ? c.ids[tokens - 1] : -1;
+    return sync(error);
+}
+
+bool conversation_checkpoint_verify(const ConversationCheckpoint& c, const SessionState& ss,
+                                    const ModelGeometry& g, std::string& error) {
+    // what the restore wrote, read back from the device; the byte counts are the session's, as the restore's were
+    ConversationStateSizes z;
+    if (!conversation_session_sizes(g, ss, z, error)) return false;
+    const size_t layers = owned_qsa(ss);
+    if (c.gdn.size() != z.gdn || c.ple.size() != (ss.ple_hist ? z.ple : 0) || c.tails.size() != layers * z.tail ||
+        c.dead.size() != layers * z.dead || c.block_pos.size() != layers * z.block_pos) {
+        error = "conversation snapshot: the checkpoint's sizes are not the session's";
+        return false;
+    }
+    std::vector<uint8_t> buf;
+    auto same = [&](const void* dev, const uint8_t* host, size_t n, const char* what) {
+        if (n == 0) return true;
+        buf.resize(n);
+        if (!copy(buf.data(), dev, n, error)) return false;
+        if (std::memcmp(buf.data(), host, n) == 0) return true;
+        size_t at = 0;
+        while (at < n && buf[at] == host[at]) ++at;
+        error = std::string("conversation snapshot: the restored ") + what + " differs from the checkpoint (byte " +
+                std::to_string(at) + " of " + std::to_string(n) + ")";
+        return false;
+    };
+    if (!same(ss.gdn_state, c.gdn.data(), c.gdn.size(), "GDN state") ||
+        !same(ss.ple_hist, c.ple.data(), c.ple.size(), "PLE history")) return false;
+    for (size_t j = 0; j < layers; ++j) {
+        const auto& st = owned(ss, j);
+        if (!same(st.idx_tail, c.tails.data() + j * z.tail, z.tail, "indexer tail") ||
+            !same(st.idx_dead, c.dead.data() + j * z.dead, z.dead, "indexer dead rows") ||
+            !same(st.idx_block_pos, c.block_pos.data() + j * z.block_pos, z.block_pos, "indexer block position")) return false;
+        if (!c.ids.empty()) {   // (the restore wrote the block's pooled row from `dead`)
+            const size_t row = c.ids.size() / strata::kernels::qsa_real_shapes().idx_block;
+            if (!same(st.idx_pooled + row * g.idx_key_dim, c.dead.data() + j * z.dead, z.dead, "indexer pooled row")) return false;
+        }
+    }
+    const size_t tokens = c.ids.size();
+    if (ss.ple_prev[0] != (tokens >= 2 ? c.ids[tokens - 2] : -1) || ss.ple_prev[1] != (tokens >= 1 ? c.ids[tokens - 1] : -1)) {
+        error = "conversation snapshot: the restored PLE tokens differ from the checkpoint's";
+        return false;
+    }
     return sync(error);
 }
 

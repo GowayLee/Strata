@@ -51,6 +51,7 @@
 #include "strata/core/expert_cache.hpp"
 #include "strata/core/expert_nibble.hpp"
 #include "strata/core/conversation_snapshot.hpp"
+#include "strata/core/ckpt_tree.hpp"
 #include "strata/core/lookup_default.hpp"
 #include "strata/core/serve_stop_bound.hpp"
 #include "strata/core/conversation_file.hpp"
@@ -529,6 +530,78 @@ int ckpt_pool_env_state() {
     return state;
 }
 bool ckpt_pool_env() { return ckpt_pool_env_state() == 1; }
+// STRATA_CKPT_TREE=1 (strata/core/ckpt_tree.hpp): --serve keeps its conversation cache as the checkpoint tree of
+// ckpt-tree-v2 (docs: ckpt-tree-v2设计文档.md) - one vertex per capture (a running state and the K/V of the branch
+// since the capture under it) - instead of the chain of checkpoints and the parked conversations (all read once)
+bool ckpt_tree_env_on() {
+    static const bool on = [] { const char* v = std::getenv("STRATA_CKPT_TREE"); return v != nullptr && std::atoi(v) != 0; }();
+    return on;
+}
+// STRATA_CKPT_TREE_VERIFY=1 (diagnostic): what a mount wrote is read back from the device and compared byte for byte
+// with the tree's; a difference is a line of the log and ends the process (the request would go on from a state that is
+// not its node's)
+bool ckpt_tree_env_verify() {
+    static const bool on = [] { const char* v = std::getenv("STRATA_CKPT_TREE_VERIFY"); return v != nullptr && std::atoi(v) != 0; }();
+    return on;
+}
+// STRATA_CKPT_TREE_TOOL_RESPONSE: the token that opens a tool result (<tool_response> of the Unsloth-style Qwen chat
+// template); a request that appends one to its node leaves that node unmarked (§4: its answer is not read again).
+// -1: none known
+int64_t ckpt_tree_tool_response_env() {
+    static const int64_t id = [] {
+        const char* v = std::getenv("STRATA_CKPT_TREE_TOOL_RESPONSE");
+        return v != nullptr ? (int64_t) std::atoll(v) : (int64_t) 248066;
+    }();
+    return id;
+}
+// A comma-separated list of token ids in the environment variable `name`; `fallback` when it is not set or names none
+std::vector<int64_t> ckpt_tree_token_list_env(const char* name, const std::vector<int64_t>& fallback) {
+    std::vector<int64_t> out;
+    for (const char* v = std::getenv(name); v != nullptr && *v != '\0'; ++v) {
+        const long long id = std::atoll(v);
+        if (id > 0) out.push_back((int64_t) id);
+        while (*v != '\0' && *v != ',') ++v;
+    }
+    if (out.empty()) out = fallback;
+    return out;
+}
+// STRATA_CKPT_TREE_TOOL_ROLES: the role tokens of a tool-result turn (<|im_start|>tool ...: the Qwen4 template of
+// the tokenizer pack); such a turn in what a request appends means the same as a <tool_response>
+std::vector<int64_t> ckpt_tree_tool_roles_env() {
+    static const std::vector<int64_t> roles = [] { return ckpt_tree_token_list_env("STRATA_CKPT_TREE_TOOL_ROLES", {13766}); }();   // tool
+    return roles;
+}
+// Whether ids[a, b) holds the start of a turn whose role is one of `roles` (the turn token, then the role's)
+bool ckpt_tree_turn_role(const int32_t* ids, int64_t a, int64_t b, int64_t turn_token, const std::vector<int64_t>& roles) {
+    if (ids == nullptr || turn_token < 0 || roles.empty()) return false;
+    for (int64_t i = std::max<int64_t>(a, 0); i + 1 < b; ++i)
+        if (ids[i] == turn_token && std::find(roles.begin(), roles.end(), ids[i + 1]) != roles.end()) return true;
+    return false;
+}
+// STRATA_CKPT_TREE_MARKED_CAP: the most marked nodes one root-to-leaf path keeps (§7.3; the oldest lose their state)
+size_t ckpt_tree_marked_cap_env() {
+    static const size_t cap = [] {
+        const char* v = std::getenv("STRATA_CKPT_TREE_MARKED_CAP");
+        return v != nullptr ? (size_t) std::max<long long>(0, std::atoll(v)) : (size_t) 32;
+    }();
+    return cap;
+}
+// STRATA_CKPT_TREE_SYSTEM_ROLES: the role tokens of the system prompt (system, developer): the root is captured at
+// the first turn that has another role
+std::vector<int64_t> ckpt_tree_system_roles_env() {
+    static const std::vector<int64_t> roles = [] {
+        return ckpt_tree_token_list_env("STRATA_CKPT_TREE_SYSTEM_ROLES", {8678, 33259});   // system, developer
+    }();
+    return roles;
+}
+// STRATA_CKPT_TREE_READ_RATE: tokens a second of the prompt read, what a pruned tail costs to read again (§7)
+double ckpt_tree_read_rate_env() {
+    static const double rate = [] {
+        const char* v = std::getenv("STRATA_CKPT_TREE_READ_RATE");
+        return v != nullptr ? std::atof(v) : 4500.0;
+    }();
+    return rate;
+}
 // STRATA_CKPT_POOL_READY=N (opt-in, N = 1..16, read once; only with the pool on, STRATA_CKPT_POOL): the pool keeps N ready
 // checkpoints, each a running-state image with its pages in (~118 MB on Qwen3.8-Flash-Next), allocated on a background
 // thread after any take.  Unset: the pool holds the dropped checkpoints only, as with STRATA_CKPT_POOL=1 before - that
@@ -14372,8 +14445,29 @@ int main(int argc, char** argv) {
                 o.conversation_cache_mib = 0;
             }
         }
+        // STRATA_CKPT_TREE=1 (ckpt_tree.hpp): the cache is the checkpoint tree of ckpt-tree-v2.  The chain of `checks`
+        // and the parked `conversations` stay empty, and the loop goes on as with the cache off, bar the tree's own
+        // points.  `tree_res` is the resident path's last capture (the session's cells are the branch under it, or
+        // what the request that is on went on from it); `tree_valid` is how much of `live` the session's cells hold.
+        const bool ckpt_tree_on = ckpt_tree_env_on() && o.prompt_cache > 0 && o.conversation_cache_mib > 0;
+        if (ckpt_tree_env_on() && !ckpt_tree_on)
+            std::fprintf(stderr, "strata serve: STRATA_CKPT_TREE=1 ignored: it needs --prompt-cache > 0 and a conversation "
+                                 "cache budget (--conversation-cache-mib N, or the RAM to size one)\n");
+        if (ckpt_tree_on && (o.batch > 0 || !stages.empty() || multi_gpu || kvg.on)) {
+            std::fprintf(stderr, "strata serve: STRATA_CKPT_TREE=1 does not go with%s%s%s%s\n",
+                         o.batch > 0 ? " --batch (parallel requests)," : "", !stages.empty() ? " a layer split (--layer-split)," : "",
+                         multi_gpu ? " more than one GPU," : "", kvg.on ? " --kv-grow" : "");
+            return 2;
+        }
+        strata::core::CkptTree ckpt_tree(ckpt_tree_on ? (int64_t) o.conversation_cache_mib * 1024 * 1024 : 0);
+        ckpt_tree.set_tool_response(ckpt_tree_tool_response_env());
+        ckpt_tree.set_marked_cap(ckpt_tree_marked_cap_env());
+        ckpt_tree.set_read_rate(ckpt_tree_read_rate_env());
+        strata::core::CkptVertex* tree_res = nullptr;
+        int64_t tree_valid = 0;
+        std::vector<int32_t> tree_ids;   // the request's prompt as the tree keeps tokens (the request's own are int64)
         strata::core::ConversationCache conversations(
-            o.prompt_cache > 0 ? (size_t) o.conversation_cache_mib * 1024 * 1024 : 0,
+            o.prompt_cache > 0 && !ckpt_tree_on ? (size_t) o.conversation_cache_mib * 1024 * 1024 : 0,
             (size_t) o.conversation_cache_slots, o.conversation_cache_min_tokens);
         // The park pools (park_pool_policy.hpp): memory held idle between parks so a park does not pay the first touch of fresh pages.
         //   * the segment pool: one arena for the K/V buffers of parked conversations (STRATA_PARK_SEGPOOL_MIB=N sets its size, 0 turns it
@@ -14387,7 +14481,7 @@ int main(int argc, char** argv) {
         std::atomic<size_t> segpool_allow{0};   // bytes the filler may still make resident in this pass (set on the host thread)
         std::unique_ptr<strata::core::SegmentPoolFiller> segpool_filler;   // (after the allowance: it is joined first)
         ParkPoolsBudget pools_budget(nullptr, &ckpt_pool);   // (the arena joins below)
-        const size_t cache_mib_now = conversations.enabled() ? (size_t) o.conversation_cache_mib : 0;
+        const size_t cache_mib_now = conversations.enabled() || ckpt_tree_on ? (size_t) o.conversation_cache_mib : 0;
         size_t park_ckpt_bytes = 0;   // one ready checkpoint (what pool_topup allocates)
         {
             const ConvStateSizes z = conv_state_sizes(g, ss);
@@ -14407,6 +14501,12 @@ int main(int argc, char** argv) {
         const bool ckpt_default_on = ckpt_default_build && ckpt_pool_env_state() == -1 && cache_mib_now > 0 && stages.empty() && park_ckpt_bytes > 0;
         if (ckpt_default_on) ckpt_pool_ready_default().store(park_plan.ckpt_ready);
         ckpt_pool.configure(ckpt_pool_env() || slot_ckpt_move_env() || ckpt_default_on, ckpt_pool_cap_env());
+        if (ckpt_tree_on) {   // the state of a node the tree lets go of is a dropped checkpoint's: its vectors are the pool's
+            ckpt_tree.set_drop([&ckpt_pool](strata::core::ConversationCheckpoint&& c) { ckpt_pool.give(std::move(c)); });
+            std::fprintf(stderr, "strata serve: conversation cache: the checkpoint tree (STRATA_CKPT_TREE=1): %lld MiB of host RAM, "
+                                 "at most %zu marked nodes a path; the chain of checkpoints and the parked conversations are off\n",
+                         (long long) o.conversation_cache_mib, ckpt_tree_marked_cap_env());
+        }
         auto segpool_kick = [&] {
             if (segpool == nullptr || !segpool_filler) return;
             const size_t budget = o.prompt_cache > 0 ? (size_t) o.conversation_cache_mib * 1024 * 1024 : 0;
@@ -14731,8 +14831,10 @@ int main(int argc, char** argv) {
             size_t topup = ckpt_pool_ready_env() - have;
             // the top-up stays inside the cache's budget and the RAM floor (plus 1 GiB): a checkpoint more than either leaves room for is not made
             if (park_ckpt_bytes > 0) {
-                if (conversations.enabled()) {
-                    const size_t budget = (size_t) o.conversation_cache_mib * 1024 * 1024, used = conversations.resident_bytes();
+                // (the tree's captures count against the same budget; its pool checkpoints stay outside it, as the core's do)
+                if (conversations.enabled() || ckpt_tree_on) {
+                    const size_t budget = (size_t) o.conversation_cache_mib * 1024 * 1024;
+                    const size_t used = ckpt_tree_on ? (size_t) std::max<int64_t>(ckpt_tree.bytes(), 0) : conversations.resident_bytes();
                     topup = std::min(topup, budget > used ? (budget - used) / park_ckpt_bytes : (size_t) 0);
                 }
                 const auto mem = strata::core::sample_host_memory();
@@ -15292,6 +15394,119 @@ int main(int argc, char** argv) {
                              before_evict - checks.size(), ms);
             }
             return true;
+        };
+        // ---- ckpt-tree v2 (STRATA_CKPT_TREE=1): a request's captures.  One goes under the request's last (the tree's
+        // tip; none: under the tree's root), so its branch is the K/V of the cells since that one, and the host tree is
+        // whole up to the tip (§3.3): a request that takes another path copies the K/V it shares from the tree, never
+        // out of the session it replaces.
+        const strata::core::QsaState* const tree_draft = use_mtp ? &mtp.kv_state() : nullptr;
+        bool tree_fail = false;   // the last capture met an unwell GPU: its request ends, as for a checkpoint (#3350)
+        auto ckpt_tree_open = [&](strata::core::CkptVertex* parent, int64_t pos, uint64_t hash) {   // (read as the session is)
+#ifdef STRATA_WITH_LOOP
+            return ckpt_tree.open(parent, pos, hash, cvec_cached, loop_key_cached);
+#else
+            return ckpt_tree.open(parent, pos, hash, cvec_cached, 0);
+#endif
+        };
+        auto ckpt_tree_admit = [&](uint64_t need) {   // the RAM floor
+            const auto mem = strata::core::sample_host_memory();
+            return strata::core::conversation_memory_admit(mem ? std::optional<uint64_t>(mem->available) : std::nullopt,
+                                                           need, (uint64_t) o.conversation_cache_min_free_mib << 20);
+        };
+        // A capture at `pos` of the tokens [0, pos) of `toks` (their pictures `imgs`): the running state after them
+        // and the branch since the tip.  `state`: a running state already on the host to take (a session file's);
+        // without, it is copied out of the session, which is at `pos` (the caller synchronized the device).  The
+        // vertex - a node when the capture went whole (it may be one an earlier request on this path made).  Null: no
+        // capture - nothing new to keep, the budget or the RAM said no, or the copies failed (`tree_fail` then says
+        // whether the GPU is to blame).
+        auto ckpt_tree_take = [&](strata::core::CkptPoint kind, int64_t pos, const std::vector<int32_t>& toks,
+                                  const std::vector<ImgKey>& imgs, ConvCheckpoint* state = nullptr) -> strata::core::CkptVertex* {
+            using strata::core::CkptVertex;
+            CkptVertex* const parent = ckpt_tree.tip() != nullptr ? ckpt_tree.tip() : ckpt_tree.root();
+            if (pos <= parent->pos) return nullptr;
+            const uint64_t hash = strata::core::ckpt_path_hash(parent->path_hash, toks.data() + parent->pos,
+                                                               (size_t) (pos - parent->pos));
+            CkptVertex* const was_tip = ckpt_tree.tip();
+            CkptVertex* v = ckpt_tree_open(parent, pos, hash);
+            if (v == nullptr) return nullptr;
+            ckpt_tree.set_tip(v);   // (the request's path from here on: nothing is pruned through it)
+            const bool want_state = !v->has_state, want_kv = v->kv == nullptr;
+            const bool fresh = want_state && want_kv;   // (made here: it leaves again when its capture does not go whole)
+            ConvCheckpoint c;
+            std::string why;
+            auto skip = [&](const std::string& reason) -> CkptVertex* {
+                std::fprintf(stderr, "strata serve: ckpt tree: the capture at %lld is skipped: %s\n", (long long) pos, reason.c_str());
+                ckpt_pool.give(std::move(c));   // (a checkpoint taken from the pool and not used; else nothing)
+                if (fresh) ckpt_tree.close(v);
+                else ckpt_tree.set_tip(was_tip);
+                return nullptr;
+            };
+            // room first, inside the budget and above the RAM floor: the state's vectors (with its tokens) and the branch's pages
+            uint64_t kv_need = 0;
+            if (want_kv) kv_need = strata::core::conversation_kv_range_bytes(ss, g, tree_draft, pos - parent->pos, why);
+            if (kv_need == SIZE_MAX) return skip(why);
+            const uint64_t need = (want_state ? (uint64_t) park_ckpt_bytes + (uint64_t) pos * sizeof(int32_t) : (uint64_t) 0) + kv_need;
+            // (§7: every tail the budget lets go is a line of the serve log)
+            if (!ckpt_tree.make_room(need, ckpt_tree_admit, [&](const strata::core::CkptTree::PruneInfo& p) {
+                    std::fprintf(stderr, "strata serve: ckpt tree: for the capture at %lld the budget lets a tail go: from the leaf at "
+                                         "%lld up to %lld, %lld tokens of K/V, %zu node%s (%zu marked), idle %.1f s, %lld MiB\n",
+                                 (long long) pos, (long long) p.leaf_pos, (long long) p.stop_pos, (long long) p.cells, p.nodes,
+                                 p.nodes == 1 ? "" : "s", p.marked, p.idle_s, (long long) (p.bytes >> 20));
+                }))
+                return skip("the budget or the RAM floor leaves no room for it (" + std::to_string(need >> 20) + " MiB wanted, " +
+                            std::to_string((long long) (ckpt_tree.bytes() >> 20)) + " of " +
+                            std::to_string((long long) (ckpt_tree.budget() >> 20)) + " MiB used)");
+            const Clock::time_point t0 = Clock::now();
+            auto since = [](const Clock::time_point t) {
+                return std::chrono::duration<double, std::milli>(Clock::now() - t).count();
+            };
+            double sync_ms = 0.0, state_ms = 0.0, kv_ms = 0.0;
+            bool ok = true;
+            if ((want_state && state == nullptr) || want_kv) {
+                ok = gpu_sync_ok();   // the device is idle at every capture point: a window, a chunk or the reply is committed
+                sync_ms = since(t0);
+            }
+            if (ok && want_state && state == nullptr) {
+                c = ckpt_pool.take();   // (STRATA_CKPT_POOL: a dropped checkpoint's vectors)
+                (c.gdn.empty() ? ck_fresh : ck_from_pool)++;
+                c.ids.assign(toks.begin(), toks.begin() + (std::ptrdiff_t) pos);
+                c.imgs = imgs_below(imgs, pos);
+                const Clock::time_point ts = Clock::now();
+                ok = checkpoint_save(c, ss, g);
+                state_ms = since(ts);
+            }
+            std::unique_ptr<strata::core::ConversationKvRange> kv;
+            if (ok && want_kv) {
+                kv = std::make_unique<strata::core::ConversationKvRange>();
+                const Clock::time_point tk = Clock::now();
+                ok = strata::core::conversation_kv_range_save(*kv, ss, g, tree_draft, parent->pos, pos, why);
+                kv_ms = since(tk);
+            }
+            if (!ok) {
+                // #3350, as for a checkpoint: a failed copy's memory is survivable, an unwell GPU is not
+                tree_fail = !checkpoint_failure_is_survivable();
+                if (tree_fail) ckpt_why = ": the GPU is unwell after the capture's copies";
+                return skip(!ckpt_why.empty() ? ckpt_why : !why.empty() ? why : std::string("its state could not be copied out (see above)"));
+            }
+            if (want_state) {
+                if (state != nullptr) {
+                    c = std::move(*state);
+                    c.ids.assign(toks.begin(), toks.begin() + (std::ptrdiff_t) pos);   // (a file's live state keeps its tokens apart)
+                    c.imgs = imgs_below(imgs, pos);
+                }
+                ckpt_tree.set_state(v, std::move(c));
+            }
+            if (kv) ckpt_tree.set_kv(v, std::move(kv));
+            if (kind == strata::core::CkptPoint::Root) ckpt_tree.mark(v);   // (§3.1: the root starts marked)
+            pool_topup();
+            static const char* const point_name[] = {"the root", "the prompt end", "the generation end", "a stopped request"};
+            const strata::core::CkptTree::Stats st = ckpt_tree.stats();
+            std::fprintf(stderr, "strata serve: ckpt tree: captured %s at %lld (%s%s%s) in %.1f ms: sync %.1f, state %.1f, K/V %.1f; "
+                                 "tree: %zu vertices, %zu nodes, %zu marked, %lld MiB\n",
+                         point_name[(size_t) kind], (long long) pos, want_kv ? "K/V of the branch" : "no new K/V",
+                         want_state ? ", the state" : "", (want_state || want_kv) ? "" : " (it was there)",
+                         since(t0), sync_ms, state_ms, kv_ms, st.vertices, st.nodes, st.marked, (long long) (st.bytes >> 20));
+            return v;
         };
         // STRATA_SPLIT_MTP_BATCH=1 (default off): the layer split's drafter is on the last stage, so E-9 (Prefill::draft_kv)
         // runs there, on the Prefill that ran the chunk, instead of the drafter's own per-8-row pass.  The drafts' K/V
@@ -19366,10 +19581,34 @@ int main(int argc, char** argv) {
                     live_ok = true;
                     if (nan_flush) {   // #879: the file replaced the poisoned session; the parked ones go (no slots here)
                         nan_flush = false;
+                        if (ckpt_tree_on) ckpt_tree.clear_all();   // (the tree's nodes and branches may hold it too)
                         const size_t n_parked = conversations.clear() + spill_clear();   // (the SSD tier's and the writer's too)
                         std::fprintf(stderr, "strata serve: after non-finite logits (#879): the restored session "
                                              "replaces the live one; dropped %zu parked conversation%s\n", n_parked,
                                      n_parked == 1 ? "" : "s");
+                    }
+                    if (ckpt_tree_on) {
+                        // the file's checkpoints are a chain's, not the tree's: they go.  The restored conversation
+                        // hangs under the deepest node that starts it (none: the tree's root) - its running state is
+                        // the file's, its branch the K/V the session holds now beyond that node - so the next captures
+                        // hang under its end (the node at its end, when the tree has one already)
+                        for (ConvCheckpoint& c : checks) ckpt_pool.give(std::move(c));
+                        checks.clear();
+                        ckpt_tree.set_tip(ckpt_tree.find(live.data(), live.size(), live_imgs, (int64_t) live.size(),
+#ifdef STRATA_WITH_LOOP
+                                                         cvec_cached, loop_key_cached));
+#else
+                                                         cvec_cached, 0));
+#endif
+                        ConvCheckpoint restored = std::move(image.live);
+                        ckpt_tree_take(strata::core::CkptPoint::Abort, (int64_t) live.size(), live, live_imgs, &restored);
+                        tree_valid = (int64_t) live.size();
+                        tree_res = ckpt_tree.tip();
+                        if (tree_fail) {
+                            std::printf("ERR saving a ckpt tree capture failed%s\n", ckpt_why.c_str());
+                            std::fflush(stdout);
+                            return 1;
+                        }
                     }
                     std::fprintf(stderr, "strata serve: session restored %zu tokens, %zu checkpoints, %zu bytes from %s "
                                  "in %.1f ms (read+check %.1f ms)\n", live.size(), checks.size(), bytes, path.c_str(),
@@ -19869,6 +20108,12 @@ int main(int argc, char** argv) {
                 live_ok = false;
                 checks.clear();
                 tail_ckpt_len = -1;
+                if (ckpt_tree_on) {   // the tree's nodes and branches may hold it too
+                    ckpt_tree.clear_all();
+                    tree_res = nullptr;
+                    tree_valid = 0;
+                    std::fprintf(stderr, "strata serve: after non-finite logits (#879): the checkpoint tree's nodes and branches go too\n");
+                }
                 const size_t n_parked = conversations.clear() + spill_clear();   // (the SSD tier's and the writer's too)
                 size_t n_slots = 0, n_running = 0;
                 for (BSlot& sl : bs)
@@ -19896,10 +20141,70 @@ int main(int argc, char** argv) {
             }
             int64_t resume = 0;
             bool from_live = false;
+            // ckpt-tree v2 (§5, §6): the node this request mounts through - the deepest one whose tokens and pictures
+            // start this prompt, read with the steering this request brings - and how far the session's cells are
+            // already this prompt's (c of the design: the tokens [0, c) of what the cells hold are this prompt's first
+            // ones).  The chain's look below finds nothing then (the chain is empty).
+            strata::core::CkptVertex* tree_node = nullptr;
+            int64_t tree_common = 0;
+            if (ckpt_tree_on) {
+                tree_ids.assign(ids.begin(), ids.end());
+                bool steer_same = want_cvec == cvec_cached;
 #ifdef STRATA_WITH_LOOP
-            if (o.prompt_cache > 0 && want_cvec == cvec_cached && want_loop_key == loop_key_cached) {
+                steer_same = steer_same && want_loop_key == loop_key_cached;
+#endif
+                if (steer_same && live_ok && starts_with(live, live_imgs)) {
+                    // the session holds this prompt's start: nothing is mounted; the resident path's last capture, when
+                    // it is a node at the session's end, is what this request's captures go under
+                    resume = (int64_t) live.size();
+                    from_live = true;
+                    tree_common = resume;
+                    tree_node = tree_res != nullptr && tree_res->pos == resume && tree_res->has_state ? tree_res : nullptr;
+                } else {
+                    // the cells hold `live`'s tokens [0, tree_valid), read with the steering they were: this prompt's
+                    // common prefix with them, cut at a picture that is not the same one (a picture's cells are its
+                    // embeddings', whatever its tokens)
+                    if (steer_same) {
+                        int64_t c = 0;
+                        for (const int64_t top = std::min({tree_valid, (int64_t) live.size(), n}); c < top && live[(size_t) c] == ids[(size_t) c]; ++c) {}
+                        for (const ImgKey& k : req_imgs) {
+                            if (k.start >= c) break;
+                            bool same = false;
+                            for (const ImgKey& h : live_imgs) if (h.start == k.start) { same = h.hash == k.hash; break; }
+                            if (!same) { c = k.start; break; }
+                        }
+                        tree_common = c;
+                    }
+                    tree_node = steer_same
+#ifdef STRATA_WITH_LOOP
+                        ? ckpt_tree.find(tree_ids.data(), (size_t) n, req_imgs, n - 1, want_cvec, want_loop_key)
 #else
-            if (o.prompt_cache > 0 && want_cvec == cvec_cached) {
+                        ? ckpt_tree.find(tree_ids.data(), (size_t) n, req_imgs, n - 1, want_cvec, 0)
+#endif
+                        : nullptr;
+                    resume = tree_node != nullptr ? tree_node->pos : 0;
+                }
+                // §4, at the request's arrival: the unmarked nodes above the one it mounts through are cleared, and
+                // that one is marked when the request goes on from it with something that is not a tool result
+                // (a <tool_response>, or a turn of the tool role: the Qwen4 template's form)
+                const size_t nodes_before = ckpt_tree.stats().nodes;
+                const bool tree_tool_turn = tree_node != nullptr &&
+                    (ckpt_tree.has_tool_response(tree_ids.data(), tree_node->pos, n) ||
+                     ckpt_tree_turn_role(tree_ids.data(), tree_node->pos, n, o.turn_token, ckpt_tree_tool_roles_env()));
+                ckpt_tree.on_request(tree_node, tree_node != nullptr && n > tree_node->pos, tree_tool_turn);
+                ckpt_tree.set_tip(from_live ? tree_res : tree_node);
+                const strata::core::CkptTree::Stats st = ckpt_tree.stats();
+                std::fprintf(stderr, "strata serve: ckpt tree: a request of %lld tokens mounts %s (reused %lld; the cells agree "
+                                     "to %lld); %zu node%s cleared%s; tree: %zu vertices, %zu nodes, %zu marked, %lld MiB\n",
+                             (long long) n, from_live ? "the session's end" : tree_node != nullptr ? "a node" : "nothing: read from token 0",
+                             (long long) resume, (long long) tree_common, nodes_before - st.nodes, nodes_before - st.nodes == 1 ? "" : "s",
+                             tree_tool_turn ? "; a tool-result turn, its node stays unmarked" : "",
+                             st.vertices, st.nodes, st.marked, (long long) (st.bytes >> 20));
+            }
+#ifdef STRATA_WITH_LOOP
+            if (!ckpt_tree_on && o.prompt_cache > 0 && want_cvec == cvec_cached && want_loop_key == loop_key_cached) {
+#else
+            if (!ckpt_tree_on && o.prompt_cache > 0 && want_cvec == cvec_cached) {
 #endif
                 if (live_ok && starts_with(live, live_imgs)) { resume = (int64_t) live.size(); from_live = true; }
                 for (const ConvCheckpoint& c : checks)
@@ -20757,7 +21062,78 @@ int main(int argc, char** argv) {
                 }
             }
             int64_t reread_to = -1;   // STRATA_CKPT_REREAD only: read [0, reread_to) again instead of restoring
-            if (resume == 0) {
+            bool tree_mounted = true;   // ckpt-tree v2: false when its node could not be mounted (nothing was written)
+            if (ckpt_tree_on && !from_live && resume > 0) {
+                std::vector<strata::core::CkptVertex*> tree_path;
+                ckpt_tree.path(tree_node, tree_path);
+                std::vector<const strata::core::ConversationKvRange*> tree_ranges;
+                for (const strata::core::CkptVertex* v : tree_path) tree_ranges.push_back(v->kv.get());
+                // §6: the node's running state goes back, and the K/V of [c, p) from its root path (the page c is in
+                // first; a later branch's pages cover the ones of the branch before it where they overlap): the cells
+                // [0, c) already hold this prompt's tokens
+                const Clock::time_point tm0 = Clock::now();
+                const strata::core::ConversationRestore rr =
+                    strata::core::conversation_kv_path_restore(tree_ranges, ss, g, tree_draft, tree_common, resume, err);
+                if (rr == strata::core::ConversationRestore::transfer_failed) {
+                    std::fprintf(stderr, "strata serve: ckpt tree: mounting the node at %lld: the K/V transfer failed: %s\n",
+                                 (long long) resume, err.c_str());
+                    std::printf("ERR restoring a conversation from the checkpoint tree failed\n");
+                    std::fflush(stdout);
+                    return 1;
+                }
+                if (rr == strata::core::ConversationRestore::invalid) {
+                    std::fprintf(stderr, "strata serve: ckpt tree: the node at %lld cannot be mounted (%s): nothing was "
+                                         "written, the prompt is read from token 0\n", (long long) resume, err.c_str());
+                    err.clear();
+                    tree_mounted = false;
+                } else if (!checkpoint_restore(tree_node->state, ss, g)) {
+                    std::printf("ERR restoring a conversation checkpoint failed\n");
+                    return 1;
+                } else {
+                    const int64_t page = strata::kernels::qsa_real_shapes().page_size;
+                    const int64_t from = (tree_common / page) * page;   // (the first page the cells did not wholly hold)
+                    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - tm0).count();
+                    if (tree_common < resume)
+                        std::fprintf(stderr, "strata serve: ckpt tree: mounted the node at %lld in %.1f ms: the K/V of [%lld, %lld) "
+                                             "(the cells agreed to %lld) from %zu branch%s of the host tree where the cells did not "
+                                             "hold it, the state with it\n",
+                                     (long long) resume, ms, (long long) from, (long long) resume, (long long) tree_common,
+                                     tree_ranges.size(), tree_ranges.size() == 1 ? "" : "es");
+                    else
+                        std::fprintf(stderr, "strata serve: ckpt tree: mounted the node at %lld in %.1f ms: the state with it "
+                                             "(the cells agreed to %lld: no K/V was moved)\n",
+                                     (long long) resume, ms, (long long) tree_common);
+                    if (ckpt_tree_env_verify()) {
+                        // STRATA_CKPT_TREE_VERIFY=1: the mount's own check - the cells it wrote and the running state, read
+                        // back from the device, against the tree's bytes (apart from what the request computes from here)
+                        const auto tv0 = Clock::now();
+                        std::string kv_why, st_why;
+                        int64_t cells = 0, rows = 0;
+                        const bool kv_ok = strata::core::conversation_kv_path_verify(tree_ranges, ss, g, tree_draft, tree_common,
+                                                                                     resume, cells, rows, kv_why);
+                        const bool st_ok = kv_ok && strata::core::conversation_checkpoint_verify(tree_node->state, ss, g, st_why);
+                        if (!st_ok) {
+                            std::fprintf(stderr, "strata serve: ckpt tree: the mount of the node at %lld DIFFERS from the tree: %s\n",
+                                         (long long) resume, kv_ok ? st_why.c_str() : kv_why.c_str());
+                            std::printf("ERR a mounted node differs from the checkpoint tree (STRATA_CKPT_TREE_VERIFY)\n");
+                            std::fflush(stdout);
+                            return 1;
+                        }
+                        const double tv_ms = std::chrono::duration<double, std::milli>(Clock::now() - tv0).count();
+                        const std::string moved = tree_common < resume
+                            ? " and the K/V it moved (" + std::to_string(cells) + " cells, " + std::to_string(rows) + " pooled rows, " +
+                              std::to_string(tree_ranges.size()) + " branches)" : "";
+                        std::fprintf(stderr, "strata serve: ckpt tree: verified the node at %lld in %.1f ms: the running state%s equals the tree's\n",
+                                     (long long) resume, tv_ms, moved.c_str());
+                    }
+                }
+            }
+            if (resume == 0 || !tree_mounted) {
+                if (!tree_mounted) {   // (nothing is mounted: as a prompt from token 0)
+                    resume = 0;
+                    tree_node = nullptr;
+                    ckpt_tree.set_tip(nullptr);
+                }
                 strata::core::session_zero(ss, g, nullptr, main_cs);
                 cudaStreamSynchronize(main_stream);
                 for (auto& st : stages) {
@@ -20766,7 +21142,7 @@ int main(int argc, char** argv) {
                     cudaStreamSynchronize(st->stream);
                 }
                 checks.clear();
-            } else if (!from_live) {
+            } else if (!from_live && !ckpt_tree_on) {   // (under the tree a mount is the tree's, above: the chain is empty)
                 ConvCheckpoint* c = nullptr;
                 for (ConvCheckpoint& k : checks) if ((int64_t) k.ids.size() == resume) c = &k;
                 bool lent = false;   // STRATA_SLOT_CKPT_MOVE: the one a slot keeps (found above)
@@ -20893,8 +21269,8 @@ int main(int argc, char** argv) {
             pp_t0 = r0;
             read_t0 = Clock::now();
             pp_check_anchor = resume;
-            pp_next_check = reread_to > 0 || !req_ckpt ? INT64_MAX : resume + o.prompt_cache_every;   // ckpt=0: none
-            pp_tail_saved = reread_to > 0 || !req_ckpt;   // ckpt=0 (#861): no tail checkpoint either
+            pp_next_check = reread_to > 0 || !req_ckpt || ckpt_tree_on ? INT64_MAX : resume + o.prompt_cache_every;   // ckpt=0: none; the tree: its own points
+            pp_tail_saved = reread_to > 0 || !req_ckpt || ckpt_tree_on;   // ckpt=0 (#861): no tail checkpoint either
             {
                 std::lock_guard<std::mutex> lk(part_mu);
                 part_at.clear();
@@ -22239,7 +22615,29 @@ int main(int argc, char** argv) {
                     std::fprintf(stderr, "strata serve: pin=%lld: the cache has no checkpoint there to pin (it resumed from "
                                  "%lld)\n", (long long) req_pin, (long long) read_from);
             }
-            std::vector<int64_t> cuts = {reread_to, root_at, message_at, turn_at, n - 1};
+            // ckpt-tree v2 (§3.1): a prompt's two points of the tree - the root at the first turn whose role is not
+            // the system prompt's (a prompt read from token 0; one shorter than --prompt-cache-root is cheaper to read
+            // again) and four tokens before the prompt's end (ckpt=0: the root only).  The chain's cuts above (the turn,
+            // the message boundary, the pin) take no checkpoint then, so they are not cuts.  A point inside a picture
+            // is not captured: its cells are the picture's, whose path is its own.
+            int64_t tree_root_at = -1, tree_tail_at = -1;
+            if (ckpt_tree_on) {
+                pin_at = -1;
+                if (reread_to <= 0) {
+                    if (read_from == 0 && o.turn_token >= 0 && o.prompt_cache_root > 0) {
+                        const std::vector<int64_t> sys_roles = ckpt_tree_system_roles_env();
+                        for (int64_t i = 1; i < n - 1; ++i)
+                            if (ids[(size_t) i] == o.turn_token &&
+                                std::find(sys_roles.begin(), sys_roles.end(), ids[(size_t) i + 1]) == sys_roles.end()) {
+                                if (i >= o.prompt_cache_root) tree_root_at = i;
+                                break;
+                            }
+                    }
+                    if (req_ckpt && n - 4 > read_from && ids[(size_t) (n - 4)] != kImagePad) tree_tail_at = n - 4;
+                }
+            }
+            std::vector<int64_t> cuts = ckpt_tree_on ? std::vector<int64_t>{reread_to, tree_root_at, tree_tail_at, n - 1}
+                                                     : std::vector<int64_t>{reread_to, root_at, message_at, turn_at, n - 1};
             if (pin_at >= 0) {
                 cuts.push_back(pin_at);
                 std::sort(cuts.begin(), cuts.end());   // the skipped -1s first, n - 1 still last
@@ -22327,6 +22725,16 @@ int main(int argc, char** argv) {
                     break;
                 }
                 at = to;
+                if (ckpt_tree_on && (to == tree_root_at || to == tree_tail_at)) {
+                    // ckpt-tree v2: the capture at that point (everything is at `to`: the part is read and its windows
+                    // committed); a copy that failed harmlessly leaves the request without it, an unwell GPU ends it
+                    ckpt_tree_take(to == tree_root_at ? strata::core::CkptPoint::Root : strata::core::CkptPoint::PromptEnd,
+                                   to, tree_ids, req_imgs);
+                    if (tree_fail) {
+                        std::printf("ERR saving a ckpt tree capture failed%s\n", ckpt_why.c_str());
+                        return 1;
+                    }
+                }
                 if ((to == turn_at || to == root_at || to == message_at || to == pin_at) &&
                     !checkpoint_at(to, nullptr, to == message_at && to != turn_at && to != root_at && to != pin_at)) {   // the tail kind leaves first
                     if (!ckpt_why.empty() || !checkpoint_failure_is_survivable()) {   // #3350: only an unwell GPU ends the request
@@ -24124,6 +24532,13 @@ int main(int argc, char** argv) {
                 live_imgs = imgs_below(req_imgs, (int64_t) live.size());
                 live_ok = o.prompt_cache > 0 && req_ckpt;   // ckpt=0: nothing to continue or park (#830)
                 if (nf_hit) live_ok = false;   // #879 (the next request's start drops the rest)
+                // ckpt-tree v2 (§3.1): the reply's end is a capture (the last commit is waited for above, so the
+                // session is exactly here); the cells hold the prompt and the reply, whatever ckpt says
+                if (ckpt_tree_on) {
+                    tree_valid = nf_hit ? 0 : (int64_t) live.size();
+                    if (req_ckpt)
+                        ckpt_tree_take(strata::core::CkptPoint::GenerationEnd, (int64_t) live.size(), live, live_imgs);
+                }
             } else if (!nf_hit && pp_exact && pp_reached > 0 && o.prompt_cache > 0 && req_ckpt &&
                        pp_reached <= (int64_t) cur.size()) {
                 // #1620: stopped between two windows (or before the first token was read): the session is exactly at
@@ -24134,6 +24549,33 @@ int main(int argc, char** argv) {
                 live_ok = true;
                 std::fprintf(stderr, "strata serve: cancelled request keeps its conversation: %lld tokens live\n",
                              (long long) pp_reached);
+                // ckpt-tree v2 (§3.1): exactly where the read stopped is a capture (not inside a picture: its cells
+                // are the picture's own); the cells hold this prompt's tokens [0, pp_reached)
+                if (ckpt_tree_on) {
+                    tree_valid = pp_reached;
+                    if (pp_reached < n && ids[(size_t) pp_reached] != kImagePad)
+                        ckpt_tree_take(strata::core::CkptPoint::Abort, pp_reached, tree_ids, req_imgs);
+                }
+            } else if (ckpt_tree_on && !nf_hit && pp_reached > 0 && pp_reached <= (int64_t) cur.size()) {
+                // ckpt-tree v2: stopped inside a batched part.  The cells hold this prompt's tokens [0, pp_reached)
+                // (a chunk or window in flight writes none before it), which a later request on this path keeps; the
+                // running state is nowhere, so the conversation is not continued and nothing is captured
+                live.assign(cur.begin(), cur.begin() + pp_reached);
+                live_imgs = imgs_below(req_imgs, pp_reached);
+                live_ok = false;
+                tree_valid = pp_reached;
+                std::fprintf(stderr, "strata serve: ckpt tree: the stopped read leaves the cells of this prompt's first %lld tokens\n",
+                             (long long) pp_reached);
+            } else if (ckpt_tree_on) {
+                tree_valid = 0;
+            }
+            if (ckpt_tree_on) {
+                tree_res = ckpt_tree.tip();
+                if (tree_fail) {
+                    std::printf("ERR saving a ckpt tree capture failed%s\n", ckpt_why.c_str());
+                    std::fflush(stdout);
+                    return 1;
+                }
             }
             if (nib::config().recheck && nib::any_on() && !cancelled) {
                 // STRATA_EXPERT_NIBBLE_RECHECK=1 (debug): every converted slot's hash again on its own device, against the

@@ -2,6 +2,7 @@
 
 #include "strata/core/conversation_cache.hpp"
 #include "strata/core/conversation_file.hpp"
+#include "strata/core/ckpt_tree.hpp"
 #include "strata/core/layer.hpp"
 #include "strata/core/session.hpp"
 
@@ -110,6 +111,11 @@ size_t conversation_park_vram_release_all();
 void conversation_park_join_for(const SavedConversation& image);
 bool conversation_checkpoint_restore(const ConversationCheckpoint& checkpoint, SessionState& session,
                                      const ModelGeometry& g, std::string& error);
+/// Diagnostic read-back (STRATA_CKPT_TREE_VERIFY=1) after conversation_checkpoint_restore, the device synchronized
+/// since: the session's running state, the pooled row of the block being filled and the PLE's last tokens
+/// included, byte for byte against the checkpoint's.  Changes nothing.  False with `error` set on a difference.
+bool conversation_checkpoint_verify(const ConversationCheckpoint& checkpoint, const SessionState& session,
+                                    const ModelGeometry& g, std::string& error);
 // conversation_checkpoint_save(from) + conversation_checkpoint_restore(to) of `ids` without a host image, for two
 // sessions carved alike on the same device; the caller synchronizes the device before (as for the restore).
 // `queued`: the copies are only queued (the private copy stream), and the caller synchronizes the device after too.
@@ -239,5 +245,36 @@ ConversationRestore conversation_snapshot_restore(const SavedConversation& image
 ConversationRestore conversation_snapshot_restore_prefix(const SavedConversation& image, int64_t upto,
                                                           SessionState& session, const ModelGeometry& g,
                                                           const QsaState* draft, std::string& error);
+
+// ---- ckpt-tree v2 (ckpt_tree.hpp): the K/V of one branch, cells [from, upto) of every layer - the session's QSA
+// layers, then the draft layer's when `draft` is not null.  A branch holds whole pages, from's own up to the one
+// `upto` ends in, and the indexer rows completed inside [from, upto); the cells of the last page past `upto` are
+// zeros on the host.  (Pages are the unit: the pool is [page][kv_head][page_size][head_dim], so a page is the
+// smallest span that copies as one piece.)
+// What a branch of `cells` cells would take at most, every layer together (one page and one row spare); SIZE_MAX
+// when the layers' layout is not readable.
+size_t conversation_kv_range_bytes(const SessionState& session, const ModelGeometry& g, const QsaState* draft,
+                                   int64_t cells, std::string& error);
+// The caller synchronized the device before the save.  False: the branch is not whole and the caller drops it.
+bool conversation_kv_range_save(ConversationKvRange& range, const SessionState& session, const ModelGeometry& g,
+                                const QsaState* draft, int64_t from, int64_t upto, std::string& error);
+// A root path's branches, the tree's root first, into the session: of every branch the cells from `from` on - the
+// page `from` is in when that is inside the branch, else the branch's first page - and the same for the rows; a
+// later branch's pages cover the ones of the branch before it where the two overlap (the last page of a branch is
+// the first of the next).  `from` is how far the session's cells already are the request's own tokens and `upto`
+// the position the request goes on from: with `from` at or past `upto` nothing is written (every cell the request
+// needs is there already).  Same failure contract as conversation_snapshot_restore: invalid touches nothing, and
+// transfer_failed must end the process.  The draft ring and the streamed layers' slots are refreshed after the copies.
+ConversationRestore conversation_kv_path_restore(const std::vector<const ConversationKvRange*>& path,
+                                                 const SessionState& session, const ModelGeometry& g,
+                                                 const QsaState* draft, int64_t from, int64_t upto, std::string& error);
+// Diagnostic read-back (STRATA_CKPT_TREE_VERIFY=1) after conversation_kv_path_restore, the device synchronized
+// since: the cells and pooled rows the restore wrote, of every layer, against the bytes of the branches that wrote
+// them (where branches overlap the deeper one wrote last: it is what the cells must equal).  Changes nothing.
+// False with `error` set when a byte differs.  `cells` and `rows`: what was compared, of one layer; 0 with nothing
+// to compare (`from` at or past `upto`).
+bool conversation_kv_path_verify(const std::vector<const ConversationKvRange*>& path, const SessionState& session,
+                                 const ModelGeometry& g, const QsaState* draft, int64_t from, int64_t upto,
+                                 int64_t& cells, int64_t& rows, std::string& error);
 
 } // namespace strata::core

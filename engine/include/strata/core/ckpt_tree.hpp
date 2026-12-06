@@ -1,0 +1,423 @@
+// include/strata/core/ckpt_tree.hpp - ckpt-tree v2, the host half (docs: ckpt-tree-v2设计文档.md).
+//
+// The conversations an engine has read, kept in host RAM as one tree.  A VERTEX sits at a token position and holds
+// the K/V of the cells since its parent (a branch) and, until it is cleared, the running state at that position (a
+// NODE).  The engine captures at four kinds of point - the end of the system prompt, four tokens before the end of
+// each prompt, the end of each generation, and where a request was stopped - and each capture is one vertex under the
+// request's last one.
+//
+// Every node carries one mark, and the mark changes only when a request arrives (§4): the unmarked nodes above the
+// node the request attaches to are cleared (their state goes, the vertex and its K/V stay, so every path from the root
+// stays K/V-complete), and the node of attachment is marked when the request goes on from it with something that is
+// not a tool result - a user's next message, in an agent loop.  A tool-result turn leaves its node unmarked, and the
+// request after that clears it: the nodes on an active path are the user messages plus at most three others.
+//
+// When the bytes go past the budget, paths lose their tails, the one first whose "idle time / rebuild cost" is
+// largest (§7); the path the running request is on is never cut.  CPU only: the copies to and from the device are the
+// caller's (generate.cpp's serve loop, through conversation_snapshot.hpp).
+#pragma once
+
+#include "strata/core/conversation_cache.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <utility>
+#include <vector>
+
+namespace strata::core {
+
+/// The K/V of cells [cell_lo, cell_hi) for every layer of a session - both ends on page starts - and the indexer's
+/// completed rows [row_lo, row_hi).  `layers` are the session's QSA layers in order, then the draft layer's; each
+/// holds the parts of that range laid out as the pool's own leading bytes (page cell_lo is the buffer's page 0).
+struct ConversationKvRange {
+    int64_t cell_lo = 0, cell_hi = 0;
+    int64_t row_lo = 0, row_hi = 0;
+    std::vector<ConversationKv> layers;
+    size_t bytes() const {
+        size_t n = layers.capacity() * sizeof(ConversationKv);
+        for (const auto& layer : layers) n += layer.bytes();
+        return n;
+    }
+};
+
+/// Where a capture was taken (§3.1).
+enum class CkptPoint { Root, PromptEnd, GenerationEnd, Abort };
+
+struct CkptVertex {
+    int64_t pos = 0;               ///< tokens [0, pos) lead here
+    CkptVertex* parent = nullptr;  ///< null for the tree's own root (pos 0: no state, no K/V)
+    std::vector<std::unique_ptr<CkptVertex>> children;
+    uint64_t path_hash = 0;        ///< of tokens [0, pos)
+    bool marked = false;           ///< a non-tool continuation attached here; a node only
+    std::chrono::steady_clock::time_point marked_at{};   ///< when it was marked last (§7.3's "oldest")
+    bool has_state = false;
+    bool cvec = true;              ///< the control vector the state and the K/V were read with
+    uint64_t loop_key = 0;         ///< the loop mode they were read with
+    ConversationCheckpoint state;
+    std::unique_ptr<ConversationKvRange> kv;   ///< cells [parent->pos, pos); none until the capture's K/V is in
+    std::chrono::steady_clock::time_point used{};   ///< the last use of a path through here
+};
+
+inline constexpr uint64_t kCkptHashSeed = 1469598103934665603ull;
+inline constexpr uint64_t kCkptHashMul = 1099511628211ull;
+
+/// The path hash of tokens [0, at + n) from the one of tokens [0, at): the request's prefix hashes come from the same
+/// recurrence over its tokens from the seed, so a node's hash is the request's prefix hash at its position.
+inline uint64_t ckpt_path_hash(uint64_t parent_hash, const int32_t* tokens, size_t n) {
+    uint64_t h = parent_hash;
+    for (size_t i = 0; i < n; ++i) h = h * kCkptHashMul + (uint64_t) ((uint32_t) tokens[i] + 1u);
+    return h;
+}
+
+class CkptTree {
+public:
+    using Time = std::chrono::steady_clock::time_point;
+    /// What becomes of a node's state when the tree lets go of it (the serve loop hands it to its checkpoint pool)
+    using Drop = std::function<void(ConversationCheckpoint&&)>;
+
+    explicit CkptTree(int64_t budget_bytes = 0) : root_(new CkptVertex), budget_(std::max<int64_t>(budget_bytes, 0)) {
+        root_->path_hash = kCkptHashSeed;
+        root_->used = std::chrono::steady_clock::now();
+    }
+    ~CkptTree() { clear_all(); }
+    CkptTree(const CkptTree&) = delete;
+    CkptTree& operator=(const CkptTree&) = delete;
+
+    int64_t budget() const { return budget_; }
+    void set_budget(int64_t bytes) { budget_ = std::max<int64_t>(bytes, 0); }
+    void set_drop(Drop drop) { drop_ = std::move(drop); }
+    /// The token that marks a tool result (<tool_response>); below 0 it is not known, and every continuation marks
+    void set_tool_response(int64_t id) { tool_response_ = id; }
+    void set_marked_cap(size_t n) { marked_cap_ = n; }
+    /// The prompt read's rate, for a pruned tail's rebuild cost
+    void set_read_rate(double tokens_per_s) { read_rate_ = tokens_per_s > 0.0 ? tokens_per_s : 1.0; }
+    /// Tests only: the tree's clock
+    void set_now(Time now) { now_ = now; fake_now_ = true; }
+
+    CkptVertex* root() { return root_.get(); }
+    /// The current request's last capture: the next one goes under it, and its path is never pruned
+    CkptVertex* tip() const { return tip_; }
+    void set_tip(CkptVertex* v) {
+        tip_ = v;
+        if (v != nullptr) touch(v);
+    }
+    int64_t bytes() const { return used_; }
+
+    struct Stats {
+        size_t vertices = 0, nodes = 0, marked = 0;
+        int64_t bytes = 0;
+    };
+    Stats stats() const;
+
+    /// The child of `parent` at `pos` whose tokens hash to `path_hash` and that was read with the same steering (the
+    /// control vector, the loop mode: they change every cell), made when it is not there (no state, no K/V,
+    /// unmarked; its steering is the one given).  `pos` is past the parent's.  Null: no such parent, or no position
+    /// past it.
+    CkptVertex* open(CkptVertex* parent, int64_t pos, uint64_t path_hash, bool cvec = true, uint64_t loop_key = 0);
+    /// A vertex that never got its capture (no state, no K/V, no children) leaves again
+    void close(CkptVertex* v);
+
+    /// `v`, which has no state, takes one
+    void set_state(CkptVertex* v, ConversationCheckpoint&& state);
+    /// `v`'s state leaves the tree; the vertex and its K/V stay
+    void clear(CkptVertex* v) {
+        if (!v->has_state) return;
+        ConversationCheckpoint state = std::move(v->state);
+        v->has_state = false;
+        v->marked = false;
+        used_ -= (int64_t) state.bytes();
+        if (drop_) drop_(std::move(state));
+    }
+    /// `v`, which holds no K/V yet, takes the cells [v->parent->pos, v->pos)
+    void set_kv(CkptVertex* v, std::unique_ptr<ConversationKvRange> kv) {
+        used_ -= (int64_t) (v->kv ? v->kv->bytes() : 0);
+        v->kv = std::move(kv);
+        used_ += (int64_t) (v->kv ? v->kv->bytes() : 0);
+    }
+    /// Marks a node taken at a root capture (§3.1: the root starts marked)
+    void mark(CkptVertex* v) {
+        if (v == nullptr || !v->has_state || v->marked) return;
+        v->marked = true;
+        v->marked_at = now();
+    }
+
+    /// The deepest node whose tokens start `ids` and whose pictures are the request's, read with the same control
+    /// vector and loop mode (§5 step 1): at most `limit` of the tokens (the serve loop gives n - 1, the last token is
+    /// always read).  nullptr: none, the prompt is read from token 0.
+    CkptVertex* find(const int32_t* ids, size_t n, const std::vector<ConversationImageKey>& imgs, int64_t limit,
+                     bool cvec, uint64_t loop_key) const;
+
+    /// True when ids[a, b) holds the tool-result token
+    bool has_tool_response(const int32_t* ids, int64_t a, int64_t b) const;
+
+    /// §4, a request arrives at `n` (nullptr: there is no node at its attach position): the unmarked nodes above it
+    /// are cleared, and it is marked when the request goes on from it with no tool result
+    void on_request(CkptVertex* n, bool continues_after, bool tool_response);
+
+    /// `n` and its ancestors, `n` first, up to (not including) the tree's root
+    static void ancestors(CkptVertex* n, std::vector<CkptVertex*>& out);
+    /// The root path of `n`: its first vertex after the tree's root up to `n` itself
+    static void path(CkptVertex* n, std::vector<CkptVertex*>& out);
+
+    /// A tail the budget let go (§7): the vertices from the leaf at `leaf_pos` up to (not including) the one at `stop_pos`
+    struct PruneInfo {
+        int64_t leaf_pos = 0, stop_pos = 0;   ///< the leaf; the vertex below the tail (the tree's root: 0)
+        int64_t cells = 0;                    ///< the K/V that went, in tokens
+        size_t nodes = 0, marked = 0;         ///< the states that went, and of them the marked ones
+        int64_t bytes = 0;                    ///< what went in all
+        double idle_s = 0.0;                  ///< since the tail's path was last used
+    };
+
+    /// Prunes until `need` more bytes fit the budget and `admit` (the RAM floor; may be null) holds.  False: nothing
+    /// more may be pruned, and the caller goes without what it wanted room for.  `on_prune` hears of every tail.
+    bool make_room(uint64_t need, const std::function<bool(uint64_t)>& admit,
+                   const std::function<void(const PruneInfo&)>& on_prune = nullptr);
+
+    /// Every vertex and node goes (#879: the non-finite logits may sit in any of them)
+    void clear_all();
+
+private:
+    Time now() const { return fake_now_ ? now_ : std::chrono::steady_clock::now(); }
+    void touch(CkptVertex* v) {
+        const Time t = now();
+        for (CkptVertex* a = v; a != nullptr; a = a->parent) a->used = t;
+    }
+    /// No path holds more than `marked_cap_` marked nodes: the oldest one but `n` itself goes
+    void cap_marked(CkptVertex* n);
+    /// One tail by §7's order; false: no tail may go
+    bool prune_one(const std::function<void(const PruneInfo&)>* on_prune);
+    /// The vertices from `leaf` up to (not including) `stop` go; what they held, in bytes
+    int64_t prune(CkptVertex* leaf, CkptVertex* stop);
+    static bool images_below_equal(const std::vector<ConversationImageKey>& imgs, int64_t pos,
+                                   const std::vector<ConversationImageKey>& node);
+
+    std::unique_ptr<CkptVertex> root_;
+    std::vector<CkptVertex*> verts_;   // every vertex but the root (find and the pruning walk them)
+    CkptVertex* tip_ = nullptr;
+    int64_t budget_ = 0;
+    int64_t used_ = 0;
+    int64_t tool_response_ = -1;
+    size_t marked_cap_ = 32;
+    double read_rate_ = 4500.0;
+    Drop drop_;
+    Time now_{};
+    bool fake_now_ = false;
+};
+
+inline CkptVertex* CkptTree::open(CkptVertex* parent, int64_t pos, uint64_t path_hash, bool cvec, uint64_t loop_key) {
+    if (parent == nullptr || pos <= parent->pos || pos <= 0) return nullptr;
+    for (const auto& c : parent->children)
+        if (c->pos == pos && c->path_hash == path_hash && c->cvec == cvec && c->loop_key == loop_key) return c.get();
+    auto v = std::make_unique<CkptVertex>();
+    v->pos = pos;
+    v->parent = parent;
+    v->path_hash = path_hash;
+    v->cvec = cvec;
+    v->loop_key = loop_key;
+    v->used = parent->used;
+    CkptVertex* p = v.get();
+    verts_.push_back(p);
+    parent->children.push_back(std::move(v));
+    return p;
+}
+
+inline void CkptTree::close(CkptVertex* v) {
+    if (v == nullptr || v->parent == nullptr || v->has_state || v->kv || !v->children.empty()) return;
+    if (tip_ == v) tip_ = v->parent == root_.get() ? nullptr : v->parent;
+    auto& siblings = v->parent->children;
+    for (size_t i = 0; i < siblings.size(); ++i)
+        if (siblings[i].get() == v) { siblings.erase(siblings.begin() + (std::ptrdiff_t) i); break; }
+    for (size_t i = 0; i < verts_.size(); ++i)
+        if (verts_[i] == v) { verts_.erase(verts_.begin() + (std::ptrdiff_t) i); break; }
+}
+
+inline void CkptTree::set_state(CkptVertex* v, ConversationCheckpoint&& state) {
+    clear(v);
+    used_ += (int64_t) state.bytes();
+    v->state = std::move(state);
+    v->has_state = true;
+}
+
+inline CkptVertex* CkptTree::find(const int32_t* ids, size_t n, const std::vector<ConversationImageKey>& imgs,
+                                  int64_t limit, bool cvec, uint64_t loop_key) const {
+    if (limit < 1 || ids == nullptr) return nullptr;
+    if ((size_t) limit > n) limit = (int64_t) n;
+    if (limit < 1) return nullptr;
+    std::vector<uint64_t> h((size_t) limit + 1);
+    h[0] = kCkptHashSeed;
+    for (size_t i = 0; i < (size_t) limit; ++i) h[i + 1] = h[i] * kCkptHashMul + (uint64_t) ((uint32_t) ids[i] + 1u);
+    std::vector<CkptVertex*> cands;
+    for (CkptVertex* v : verts_)
+        if (v->has_state && v->pos >= 1 && v->pos <= limit && v->path_hash == h[(size_t) v->pos] &&
+            v->cvec == cvec && v->loop_key == loop_key)
+            cands.push_back(v);
+    std::sort(cands.begin(), cands.end(), [](const CkptVertex* a, const CkptVertex* b) { return a->pos > b->pos; });
+    for (CkptVertex* v : cands) {
+        if (v->state.ids.size() != (size_t) v->pos || !std::equal(v->state.ids.begin(), v->state.ids.end(), ids)) continue;
+        if (!images_below_equal(imgs, v->pos, v->state.imgs)) continue;
+        return v;
+    }
+    return nullptr;
+}
+
+inline bool CkptTree::images_below_equal(const std::vector<ConversationImageKey>& imgs, int64_t pos,
+                                         const std::vector<ConversationImageKey>& node) {
+    size_t k = 0;
+    for (const ConversationImageKey& i : imgs) {   // both lists are in order of position
+        if (i.start >= pos) break;
+        if (k >= node.size() || !(node[k] == i)) return false;
+        ++k;
+    }
+    return k == node.size();
+}
+
+inline bool CkptTree::has_tool_response(const int32_t* ids, int64_t a, int64_t b) const {
+    if (tool_response_ < 0 || ids == nullptr) return false;
+    for (int64_t i = std::max<int64_t>(a, 0); i < b; ++i)
+        if ((int64_t) ids[i] == tool_response_) return true;
+    return false;
+}
+
+inline void CkptTree::on_request(CkptVertex* n, bool continues_after, bool tool_response) {
+    if (n == nullptr || n->parent == nullptr) return;
+    for (CkptVertex* a = n->parent; a != nullptr && a->parent != nullptr; a = a->parent)
+        if (!a->marked) clear(a);
+    if (continues_after && !tool_response) n->marked = true;
+    if (n->marked) {   // used as a branch point now: its mark counts from here
+        n->marked_at = now();
+        cap_marked(n);
+    }
+    touch(n);
+}
+
+inline void CkptTree::cap_marked(CkptVertex* n) {
+    size_t count = 0;
+    for (CkptVertex* a = n; a != nullptr && a->parent != nullptr; a = a->parent) count += a->marked ? 1 : 0;
+    // the path's first node (a system prompt's root) is never the one to go: every new chat of that client mounts it
+    while (count > marked_cap_) {
+        CkptVertex* oldest = nullptr;
+        for (CkptVertex* a = n; a != nullptr && a->parent->parent != nullptr; a = a->parent)
+            if (a->marked && a != n && (oldest == nullptr || a->marked_at < oldest->marked_at)) oldest = a;
+        if (oldest == nullptr) break;
+        clear(oldest);
+        --count;
+    }
+}
+
+inline void CkptTree::ancestors(CkptVertex* n, std::vector<CkptVertex*>& out) {
+    for (CkptVertex* a = n; a != nullptr && a->parent != nullptr; a = a->parent) out.push_back(a);
+}
+
+inline void CkptTree::path(CkptVertex* n, std::vector<CkptVertex*>& out) {
+    ancestors(n, out);
+    std::reverse(out.begin(), out.end());
+}
+
+inline CkptTree::Stats CkptTree::stats() const {
+    Stats s;
+    for (const CkptVertex* v : verts_) {
+        ++s.vertices;
+        if (!v->has_state) continue;
+        ++s.nodes;
+        s.marked += v->marked ? 1 : 0;
+        s.bytes += (int64_t) v->state.bytes();
+    }
+    for (const CkptVertex* v : verts_) s.bytes += v->kv ? (int64_t) v->kv->bytes() : 0;
+    return s;
+}
+
+inline bool CkptTree::make_room(uint64_t need, const std::function<bool(uint64_t)>& admit,
+                                const std::function<void(const PruneInfo&)>& on_prune) {
+    for (;;) {
+        if ((int64_t) need >= 0 && need <= (uint64_t) (budget_ - std::min<int64_t>(used_, budget_)) &&
+            (!admit || admit(need)))
+            return true;
+        if (!prune_one(&on_prune)) return false;
+        if (admit) release_free_heap();   // what went is back with the system before the RAM is read again
+    }
+}
+
+inline bool CkptTree::prune_one(const std::function<void(const PruneInfo&)>* on_prune) {
+    if (verts_.empty()) return false;
+    std::vector<CkptVertex*> live_path;
+    for (CkptVertex* a = tip_; a != nullptr; a = a->parent) live_path.push_back(a);
+    const auto on_live_path = [&](const CkptVertex* a) {
+        return std::find(live_path.begin(), live_path.end(), a) != live_path.end();
+    };
+    struct Cand { CkptVertex *leaf, *stop; int64_t cells; double score; int tier; Time newest; };
+    Cand best{};
+    bool have = false;
+    const Time t = now();
+    for (CkptVertex* leaf : verts_) {
+        if (!leaf->children.empty() || leaf->parent == nullptr) continue;
+        Cand c{leaf, nullptr, 0, 0.0, 0, leaf->used};
+        Time newest = leaf->used;
+        // the tail is the leaf and the unmarked pass-through vertices above it: it stops below the first fork, the
+        // first marked node, or the running request's path (a marked leaf is a tail of one, §7.3)
+        for (CkptVertex* a = leaf; a != nullptr && a->parent != nullptr; a = a->parent) {
+            if (a != leaf && (a->children.size() >= 2 || a->marked)) break;
+            if (on_live_path(a)) { c.stop = nullptr; break; }
+            c.cells += a->pos - a->parent->pos;
+            c.tier += a->marked ? 1 : 0;
+            newest = std::max(newest, a->used);
+            c.stop = a->parent;
+        }
+        if (c.stop == nullptr || c.cells <= 0) continue;
+        const double idle = std::chrono::duration<double>(t - newest).count();
+        c.score = idle / ((double) c.cells / read_rate_);
+        // an unmarked tail first; among those the largest idle time per second of re-reading, then the longer one
+        if (!have || c.tier < best.tier || (c.tier == best.tier &&
+                (c.score > best.score || (c.score == best.score && c.cells > best.cells)))) {
+            best = c;
+            best.newest = newest;
+            have = true;
+        }
+    }
+    if (!have) return false;
+    PruneInfo info;
+    info.leaf_pos = best.leaf->pos;
+    info.stop_pos = best.stop->pos;
+    info.cells = best.cells;
+    info.idle_s = std::chrono::duration<double>(t - best.newest).count();
+    for (CkptVertex* a = best.leaf; a != nullptr && a != best.stop && a->parent != nullptr; a = a->parent) {
+        if (!a->has_state) continue;
+        ++info.nodes;
+        info.marked += a->marked ? 1 : 0;
+    }
+    info.bytes = prune(best.leaf, best.stop);
+    if (on_prune != nullptr && *on_prune) (*on_prune)(info);
+    return true;
+}
+
+inline int64_t CkptTree::prune(CkptVertex* leaf, CkptVertex* stop) {
+    int64_t freed = 0;
+    std::vector<CkptVertex*> gone;
+    for (CkptVertex* a = leaf; a != nullptr && a != stop && a->parent != nullptr; a = a->parent) gone.push_back(a);
+    for (CkptVertex* a : gone) {
+        if (a->has_state) freed += (int64_t) a->state.bytes();
+        clear(a);
+        if (a->kv) { freed += (int64_t) a->kv->bytes(); used_ -= (int64_t) a->kv->bytes(); a->kv.reset(); }
+        auto& siblings = a->parent->children;
+        for (size_t i = 0; i < siblings.size(); ++i)
+            if (siblings[i].get() == a) { siblings.erase(siblings.begin() + (std::ptrdiff_t) i); break; }
+        for (size_t i = 0; i < verts_.size(); ++i)
+            if (verts_[i] == a) { verts_.erase(verts_.begin() + (std::ptrdiff_t) i); break; }
+    }
+    return freed;
+}
+
+inline void CkptTree::clear_all() {
+    for (CkptVertex* v : verts_) {
+        clear(v);
+        if (v->kv) { used_ -= (int64_t) v->kv->bytes(); v->kv.reset(); }
+    }
+    verts_.clear();
+    root_->children.clear();
+    tip_ = nullptr;
+    used_ = 0;
+}
+
+}  // namespace strata::core

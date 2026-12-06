@@ -1,0 +1,517 @@
+// ckpt-tree v2's host half (include/strata/core/ckpt_tree.hpp): the §9 scenes of ckpt-tree-v2设计文档.md played on
+// the tree the way generate.cpp's serve loop drives it - a request attaches (to the node at the end of what the
+// session holds, or to the deepest node that starts its prompt), the unmarked nodes above go, the node of attachment
+// is marked or not, the captures hang under the last one - and §7's pruning order.  Header-only, no model.
+#include "strata/core/ckpt_tree.hpp"
+
+#include <chrono>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+using namespace strata::core;
+using Steady = std::chrono::steady_clock;
+
+namespace {
+int checks = 0, failures = 0;
+void check(bool ok, const std::string& what) {
+    ++checks;
+    if (!ok) { ++failures; std::fprintf(stderr, "FAIL: %s\n", what.c_str()); }
+}
+
+constexpr int32_t kToolResponse = 248066;
+using Seq = std::vector<int32_t>;
+
+Seq run(int64_t from, size_t n, int32_t base = 100) {
+    Seq v(n);
+    for (size_t i = 0; i < n; ++i) v[i] = base + (int32_t) (from + (int64_t) i);
+    return v;
+}
+Seq cat(const Seq& a, const Seq& b) {
+    Seq v(a);
+    v.insert(v.end(), b.begin(), b.end());
+    return v;
+}
+std::string where(const CkptVertex* v) { return v == nullptr ? std::string("none") : std::to_string(v->pos); }
+std::string list(const std::vector<int64_t>& v) {
+    std::string s;
+    for (const int64_t x : v) s += (s.empty() ? "" : " ") + std::to_string(x);
+    return s;
+}
+
+// The serve loop's use of the tree over one token stream: `held` is what the session holds (its state exact at the
+// end), the tree's tip the resident path's last capture
+struct Sim {
+    CkptTree tree{1 << 30};
+    Seq held, prompt;
+    CkptVertex* attach = nullptr;  // the node the request mounted through (nullptr: from token 0)
+    int dropped = 0;               // node states the tree let go of
+
+    Sim() {
+        tree.set_tool_response(kToolResponse);
+        tree.set_drop([&](ConversationCheckpoint&& c) { dropped += c.gdn.empty() ? 0 : 1; });
+    }
+    void set_clock(long long s) { tree.set_now(Steady::time_point(Steady::duration(std::chrono::seconds(s)))); }
+    /// A capture of the running state after prompt[0, pos): a vertex under the last capture, its K/V the cells since.
+    /// nullptr: the position is not past the last capture (the serve loop has no cut there then)
+    CkptVertex* capture(CkptPoint kind, int64_t pos) {
+        CkptVertex* parent = tree.tip() != nullptr ? tree.tip() : tree.root();
+        CkptVertex* v = tree.open(parent, pos, ckpt_path_hash(parent->path_hash, prompt.data() + parent->pos,
+                                                               (size_t) (pos - parent->pos)));
+        if (v == nullptr) return nullptr;
+        if (!v->has_state) {
+            ConversationCheckpoint c;
+            c.ids.assign(prompt.begin(), prompt.begin() + (std::ptrdiff_t) pos);
+            c.gdn.assign((size_t) (pos % 7) + 1, 1);
+            tree.set_state(v, std::move(c));
+        }
+        if (!v->kv) {   // 16 bytes a cell, as a one-layer pool would hold
+            auto kv = std::make_unique<ConversationKvRange>();
+            kv->cell_lo = parent->pos;
+            kv->cell_hi = pos;
+            kv->layers.resize(1);
+            kv->layers[0].k.resize((size_t) (pos - parent->pos) * 16);
+            tree.set_kv(v, std::move(kv));
+        }
+        if (kind == CkptPoint::Root) tree.mark(v);
+        tree.set_tip(v);
+        return v;
+    }
+    /// A request arrives with `tokens` (§5 step 1, §4): the node it mounts through, as the serve loop finds it
+    void request(const Seq& tokens) {
+        prompt = tokens;
+        const int64_t n = (int64_t) tokens.size();
+        const bool live = !held.empty() && (int64_t) held.size() <= n - 1 && std::equal(held.begin(), held.end(), tokens.begin());
+        if (live) {
+            CkptVertex* res = tree.tip();
+            attach = res != nullptr && res->pos == (int64_t) held.size() && res->has_state ? res : nullptr;
+        } else {
+            attach = tree.find(tokens.data(), tokens.size(), {}, n - 1, true, 0);
+            tree.set_tip(attach);
+        }
+        const int64_t from = attach != nullptr ? attach->pos : 0;
+        tree.on_request(attach, attach != nullptr && n > attach->pos, tree.has_tool_response(tokens.data(), from, n));
+    }
+    /// The request's reply of `gen` tokens and its end: the generation-end capture, then the session holds it all
+    Seq end(size_t gen) {
+        if (gen > 0) {
+            prompt = cat(prompt, run((int64_t) prompt.size(), gen, 5000));
+            capture(CkptPoint::GenerationEnd, (int64_t) prompt.size());
+        }
+        held = prompt;
+        return held;
+    }
+    // the nodes on v's root path from the tree's root down (the path's first node first)
+    std::vector<int64_t> nodes_of(CkptVertex* v) {
+        std::vector<CkptVertex*> path;
+        CkptTree::path(v, path);
+        std::vector<int64_t> out;
+        for (const CkptVertex* a : path)
+            if (a->has_state) out.push_back(a->pos);
+        return out;
+    }
+    std::vector<int64_t> marked_of(CkptVertex* v) {
+        std::vector<CkptVertex*> path;
+        CkptTree::path(v, path);
+        std::vector<int64_t> out;
+        for (const CkptVertex* a : path)
+            if (a->has_state && a->marked) out.push_back(a->pos);
+        return out;
+    }
+    CkptVertex* node_at(CkptVertex* from, int64_t pos) {
+        std::vector<CkptVertex*> path;
+        CkptTree::ancestors(from, path);
+        for (CkptVertex* a : path)
+            if (a->pos == pos) return a;
+        return nullptr;
+    }
+    /// Whether the vertex at `pos` is still on `v`'s root path with its K/V
+    bool holds(CkptVertex* v, int64_t pos) {
+        const CkptVertex* a = node_at(v, pos);
+        return a != nullptr && a->kv != nullptr;
+    }
+    CkptVertex* found(const Seq& tokens) {
+        return tree.find(tokens.data(), tokens.size(), {}, (int64_t) tokens.size() - 1, true, 0);
+    }
+};
+
+// Figure 1 and the agent loop: tool turns leave no node, a user message's node stays
+void agent_loop() {
+    Sim s;
+    Seq r1 = cat(run(0, 10), run(10, 5));   // a system prompt of 10, a first message of 5
+    s.request(r1);
+    check(s.attach == nullptr, "agent loop: the first request mounts nothing");
+    CkptVertex* root = s.capture(CkptPoint::Root, 10);
+    CkptVertex* p1 = s.capture(CkptPoint::PromptEnd, 11);
+    Seq seq1 = s.end(6);                     // 21
+    CkptVertex* g1 = s.tree.tip();
+    check(root != nullptr && root->marked && root->has_state, "agent loop: the root is captured marked");
+    check(p1 != nullptr && p1->pos == 11 && !p1->marked && g1->pos == 21 && !g1->marked,
+          "agent loop: the prompt end (four tokens left) and the generation end are unmarked");
+    check(s.holds(g1, 11) && s.holds(g1, 10), "agent loop: the path's K/V runs from the root through the prompt end");
+
+    // turn 2: the tool result continues what the session holds
+    Seq tool = run(21, 8);
+    tool[4] = kToolResponse;
+    Seq r2 = cat(seq1, tool);
+    s.request(r2);
+    check(s.attach == g1, "agent loop: turn 2 attaches to the generation end (" + where(s.attach) + ")");
+    check(!p1->has_state && p1->kv != nullptr, "agent loop: turn 1's prompt end is cleared, its K/V stays");
+    check(!g1->marked, "agent loop: a tool result does not mark");
+    s.capture(CkptPoint::PromptEnd, 25);
+    Seq seq2 = s.end(4);                     // 33
+    CkptVertex* g2 = s.tree.tip();
+    check(list(s.marked_of(g2)) == "10", "agent loop: after a tool turn the root is the path's one marked node (" + list(s.marked_of(g2)) + ")");
+
+    // turn 3: another tool result; turn 2's two nodes go
+    Seq tool3 = run(33, 6);
+    tool3[4] = kToolResponse;
+    Seq r3 = cat(seq2, tool3);
+    s.request(r3);
+    check(s.attach == g2, "agent loop: turn 3 attaches to the turn 2 generation end");
+    check(list(s.nodes_of(g2)) == "10 33", "agent loop: the nodes of a tool turn are cleared one request later (" + list(s.nodes_of(g2)) + ")");
+    check(!g1->has_state && g1->kv != nullptr, "agent loop: turn 1's generation end went with them, its K/V stays");
+    s.capture(CkptPoint::PromptEnd, 35);
+    Seq seq3 = s.end(4);                     // 43
+    CkptVertex* g3 = s.tree.tip();
+
+    // the loop ends: the user's message marks the node it follows
+    Seq r4 = cat(seq3, run(43, 5));
+    s.request(r4);
+    check(s.attach == g3 && g3->marked, "agent loop: a user message marks the node it follows (" + where(s.attach) + ")");
+    check(list(s.nodes_of(g3)) == "10 43", "agent loop: the last tool turn's nodes are cleared (" + list(s.nodes_of(g3)) + ")");
+    s.capture(CkptPoint::PromptEnd, 44);
+    Seq seq4 = s.end(3);                     // 51
+    CkptVertex* g4 = s.tree.tip();
+
+    Seq r5 = cat(seq4, run(51, 5));
+    s.request(r5);
+    check(s.attach == g4 && g4->marked, "agent loop: the second user message marks its node");
+    check(list(s.marked_of(g4)) == "10 43 51", "agent loop: the marked nodes are the root and the user messages (" + list(s.marked_of(g4)) + ")");
+    check(s.tree.stats().nodes == 3, "agent loop: three nodes on the active path: two user messages and the node of attachment");
+    check(s.dropped == 6, "agent loop: six node states were handed over on the way (" + std::to_string(s.dropped) + ")");
+}
+
+// §9 "回改上一条或更早的消息": the request goes back to the first user message's node; the turn after it is a fork
+// whose old side keeps its unmarked node until it is pruned
+void edit_earlier_message() {
+    Sim s;
+    Seq first = cat(run(0, 10), run(10, 5));
+    s.request(first);
+    s.capture(CkptPoint::Root, 10);
+    Seq seq = s.end(4);                       // 19: the reply to message 1
+    CkptVertex* g1 = s.tree.tip();
+    s.request(cat(seq, run(19, 5)));          // message 2: marks g1
+    check(g1->marked, "edit: the second message marks the first's reply");
+    (void) s.end(4);                          // 28
+    CkptVertex* g2 = s.tree.tip();
+    Seq again = cat(seq, run(500, 6));        // message 2, rewritten after the same reply
+    s.request(again);
+    check(s.attach == g1, "edit: the rewritten message mounts the first user message's node (" + where(s.attach) + ")");
+    check(s.node_at(g2, 28) != nullptr && s.node_at(g2, 19) == g1, "edit: both sides of the fork are in the tree");
+    (void) s.end(3);
+    check(g2->has_state && !g2->marked && g1->children.size() == 2, "edit: the old turn stays an unmarked side branch");
+    check(s.holds(s.tree.tip(), 19) && s.holds(s.tree.tip(), 10), "edit: the new path's K/V is whole from the root");
+}
+
+// §9 "重新生成上一轮": the request is the last prompt without its reply; it mounts the prompt-end node four tokens
+// before its end, and the discarded reply stays as a side branch
+void regenerate() {
+    Sim s;
+    Seq r1 = run(0, 36);
+    s.request(r1);
+    s.capture(CkptPoint::Root, 30);
+    s.capture(CkptPoint::PromptEnd, 32);
+    (void) s.end(5);                          // 41
+    CkptVertex* g1 = s.tree.tip();
+    CkptVertex* p1 = s.node_at(g1, 32);
+    s.request(r1);                            // the same prompt, without the reply: shorter than what is held
+    check(s.attach == p1, "regenerate: the request mounts the prompt-end node (" + where(s.attach) + ")");
+    check(p1->marked, "regenerate: a non-tool continuation marks its node, a regenerate included");
+    check(g1->has_state && !g1->marked, "regenerate: the discarded reply's node stays, unmarked, on its side branch");
+    check(s.tree.tip() == p1, "regenerate: the request's captures go under the prompt-end node");
+    check(s.capture(CkptPoint::PromptEnd, 32) == nullptr, "regenerate: a capture at the node of attachment is no cut");
+    (void) s.end(7);
+    check(p1->children.size() == 2, "regenerate: the fork keeps both replies");
+}
+
+// §9 "切到另一条路径，再切回" and "新会话": two system prompts that part at token 5, each with its own root; a new
+// conversation on either mounts its root
+void switch_and_return() {
+    Sim s;
+    Seq a = run(0, 20), b = a;
+    for (size_t i = 5; i < b.size(); ++i) b[i] += 1000;
+    Seq r1 = cat(a, run(20, 4));
+    s.request(r1);
+    CkptVertex* root_a = s.capture(CkptPoint::Root, 20);
+    Seq seq_a = s.end(3);                     // 27
+    CkptVertex* ga = s.tree.tip();
+    Seq r2 = cat(b, run(100, 4));
+    s.request(r2);                            // shares 5 tokens with what is held: no continuation
+    check(s.attach == nullptr, "switch: a conversation with no node reads from token 0");
+    CkptVertex* root_b = s.capture(CkptPoint::Root, 20);
+    check(root_b != nullptr && root_b != root_a && root_b->parent == root_a->parent && root_b->marked,
+          "switch: the second system prompt gets its own root under the tree's root");
+    (void) s.end(6);                          // 30
+    CkptVertex* gb = s.tree.tip();
+    check(root_a->has_state && root_a->marked && ga->has_state, "switch: leaving path A touches nothing on it");
+    Seq r3 = cat(seq_a, run(27, 3));
+    r3[29] = kToolResponse;
+    s.request(r3);
+    check(s.attach == ga, "switch: the return to A mounts A's generation end (" + where(s.attach) + ")");
+    (void) s.end(2);                          // 32
+    check(gb->has_state && root_b->has_state && s.holds(gb, 20), "switch: B's nodes and K/V wait on their path");
+    Seq r4 = cat(b, run(200, 4));
+    s.request(r4);
+    check(s.attach == root_b, "new conversation: mounts the root of its system prompt (" + where(s.attach) + ")");
+}
+
+// §7.2: two idle side paths lose their tails by idle time over rebuild cost; §7.1: the fork's node and what is
+// above it stay, and the running request's path is never cut
+void pruning_order() {
+    Sim s;
+    const Seq sys = run(0, 100);
+    s.set_clock(0);
+    s.request(cat(sys, run(100, 6)));
+    CkptVertex* root = s.capture(CkptPoint::Root, 100);
+    Seq seq1 = s.end(4);                      // 110
+    CkptVertex* g1 = s.tree.tip();
+    // side path S2 from the root: 20 tokens past it, then a reply; used at 100 s
+    s.set_clock(100);
+    Seq s2 = cat(sys, run(400, 20));
+    s.request(s2);
+    check(s.attach == root, "pruning: side path S2 mounts the root");
+    s.capture(CkptPoint::PromptEnd, 116);
+    s2 = s.end(4);                            // 124
+    // side path S1 from the root: 9 tokens past it, then a reply; used at 1200 s
+    s.set_clock(1200);
+    Seq s1 = cat(sys, run(300, 9));
+    s.request(s1);
+    s.capture(CkptPoint::PromptEnd, 105);
+    s1 = s.end(4);                            // 113
+    // back to the main conversation at 1800 s: S2 has been idle 1700 s over 24 cells, S1 600 s over 13
+    s.set_clock(1800);
+    s.request(cat(seq1, run(110, 2)));
+    check(s.attach == g1, "pruning: the main conversation mounts its generation end");
+    check(s.found(s2) != nullptr && s.found(s2)->pos == 116 && s.found(s1) != nullptr && s.found(s1)->pos == 105,
+          "pruning: both side paths are whole before (their prompt ends are found)");
+    const int64_t before = s.tree.bytes();
+    s.tree.set_budget(before - 1);            // one byte over: one tail goes
+    std::vector<CkptTree::PruneInfo> tails;
+    check(s.tree.make_room(1, nullptr, [&](const CkptTree::PruneInfo& p) { tails.push_back(p); }),
+          "pruning: one tail makes room");
+    check(tails.size() == 1 && tails[0].leaf_pos == 124 && tails[0].stop_pos == 100 && tails[0].cells == 24 &&
+              tails[0].nodes == 2 && tails[0].marked == 0 && tails[0].bytes == before - s.tree.bytes(),
+          "pruning: the tail that went is reported (S2: its leaf at 124 up to the root, 24 cells, 2 nodes)");
+    check(s.tree.bytes() < before, "pruning: the tail's bytes are given back (" + std::to_string(before - s.tree.bytes()) + ")");
+    check(s.found(s2) == root, "pruning: S2's tail went first (idle 1700 s over 24 cells: 318750)");
+    check(s.found(s1) != nullptr && s.found(s1)->pos == 105, "pruning: S1's tail stays (idle 600 s over 13 cells: 207692)");
+    check(g1->has_state && g1->kv != nullptr && s.holds(g1, 100), "pruning: the running request's path is whole");
+    check(root->has_state && root->marked && root->kv != nullptr, "pruning: the fork's node keeps its state and K/V");
+    s.tree.set_budget(s.tree.bytes() - 1);
+    check(s.tree.make_room(1, nullptr) && s.found(s1) == root && s.tree.bytes() <= s.tree.budget(),
+          "pruning: S1's tail goes next");
+    s.tree.set_budget(s.tree.bytes() - 1);
+    check(!s.tree.make_room(1, nullptr) && g1->has_state && root->has_state && s.tree.tip() == g1,
+          "pruning: with only the running request's path left nothing goes");
+    check(s.dropped == 4, "pruning: the four nodes of the two tails were handed over (" + std::to_string(s.dropped) + ")");
+}
+
+// §7: a marked node goes after every unmarked tail, whatever its idle time; then the tree says no
+void pruning_marked_last() {
+    Sim s;
+    const Seq sys = run(0, 100);
+    s.set_clock(0);
+    s.request(cat(sys, run(100, 6)));
+    CkptVertex* root = s.capture(CkptPoint::Root, 100);
+    Seq seq = s.end(4);                       // 110
+    CkptVertex* g = s.tree.tip();
+    // side path S: a reply whose node a user message then marked, and the turn after it
+    s.set_clock(10);
+    s.request(cat(sys, run(300, 6)));
+    s.capture(CkptPoint::PromptEnd, 102);
+    Seq sa = s.end(4);                        // 110
+    CkptVertex* ga = s.tree.tip();
+    s.request(cat(sa, run(110, 4)));          // the user's message
+    check(s.attach == ga && ga->marked, "pruning (marked): the message marks S's reply node");
+    s.capture(CkptPoint::PromptEnd, 110);
+    (void) s.end(3);                          // 117
+    // side path T: never marked, used at 20 s
+    s.set_clock(20);
+    Seq t = cat(sys, run(500, 6));
+    s.request(t);
+    s.capture(CkptPoint::PromptEnd, 102);
+    t = s.end(4);                             // 110
+    // back to the main conversation at 30 s: S's tail 7 cells idle 20 s (12875), T's 10 cells idle 10 s (4500),
+    // S's marked node 10 cells idle 20 s (9000)
+    s.set_clock(30);
+    s.request(cat(seq, run(110, 2)));
+    check(s.attach == g, "pruning (marked): the main conversation mounts its generation end");
+    const Seq s_turn = cat(sa, run(110, 4));  // what mounted S's marked node
+    check(s.found(t) != nullptr && s.found(t)->pos == 102 && s.found(s_turn) == ga,
+          "pruning (marked): both side paths are whole before");
+    s.tree.set_budget(s.tree.bytes() - 1);
+    check(s.tree.make_room(1, nullptr) && ga->has_state && s.node_at(ga, 117) == nullptr,
+          "pruning (marked): S's unmarked tail goes first");
+    s.tree.set_budget(s.tree.bytes() - 1);
+    check(s.tree.make_room(1, nullptr) && s.found(t) == root && ga->has_state,
+          "pruning (marked): T's unmarked tail goes before S's marked node");
+    s.tree.set_budget(s.tree.bytes() - 1);
+    check(s.tree.make_room(1, nullptr) && root->has_state && root->marked && s.found(s_turn) == root &&
+              s.found(cat(sys, run(300, 6))) == root,
+          "pruning (marked): the marked node goes only when no unmarked tail is left");
+    check(root->children.size() == 1 && g->has_state && s.holds(g, 100),
+          "pruning (marked): the tree is the running request's path under the root");
+    s.tree.set_budget(s.tree.bytes() - 1);
+    check(!s.tree.make_room(1, nullptr), "pruning (marked): nothing else goes");
+}
+
+// §7.3: no path keeps more than the cap's marked nodes past its first one, the oldest mark going first
+void marked_cap() {
+    Sim s;
+    s.tree.set_marked_cap(2);
+    s.set_clock(0);
+    Seq seq = run(0, 100);
+    s.request(seq);
+    CkptVertex* root = s.capture(CkptPoint::Root, 50);
+    seq = s.end(5);                           // 105
+    CkptVertex* g[6];
+    g[0] = s.tree.tip();
+    for (int turn = 1; turn <= 5; ++turn) {
+        s.set_clock(turn * 100);
+        s.request(cat(seq, run((int64_t) seq.size(), 6, 200)));   // a user's message: marks the reply before it
+        s.capture(CkptPoint::PromptEnd, (int64_t) seq.size() + 2);
+        seq = s.end(4);
+        g[turn] = s.tree.tip();
+    }
+    check(list(s.marked_of(g[5])) == "50 145", "marked cap: the root and the last marked node (" + list(s.marked_of(g[5])) + ")");
+    check(root->has_state && root->marked, "marked cap: the path's first node is never the one to go");
+    check(!g[3]->has_state && g[3]->kv != nullptr, "marked cap: the oldest mark lost its state and kept its K/V");
+    check(s.holds(g[5], 105) && s.holds(g[5], 50), "marked cap: the path's K/V is whole to the root");
+}
+
+// §8: a node's pictures are part of its identity
+void pictures() {
+    Sim s;
+    Seq r = run(0, 60);
+    s.request(r);
+    CkptVertex* v = s.capture(CkptPoint::Root, 46);
+    v->state.imgs = {{30, 111}};
+    const std::vector<ConversationImageKey> pic{{30, 111}};
+    check(s.tree.find(r.data(), r.size(), pic, 59, true, 0) == v, "pictures: the same picture matches");
+    const std::vector<ConversationImageKey> other{{30, 222}};
+    check(s.tree.find(r.data(), r.size(), other, 59, true, 0) == nullptr,
+          "pictures: the same tokens with other picture embeddings do not match (#2228)");
+    const std::vector<ConversationImageKey> more{{30, 111}, {44, 333}};
+    check(s.tree.find(r.data(), r.size(), more, 59, true, 0) == nullptr,
+          "pictures: a picture below the node's position the node never saw does not match");
+    const std::vector<ConversationImageKey> later{{30, 111}, {50, 333}};
+    check(s.tree.find(r.data(), r.size(), later, 59, true, 0) == v,
+          "pictures: a picture past the node's position is not the node's to compare");
+    check(s.tree.find(r.data(), r.size(), pic, 40, true, 0) == nullptr, "pictures: a node past the limit is no candidate");
+    check(s.tree.find(r.data(), r.size(), pic, 59, false, 0) == nullptr,
+          "pictures: another control vector is another conversation");
+}
+
+// the hash the vertices are filed under is the request's prefix hash at their position
+void hashes() {
+    Sim s;
+    Seq r = run(0, 64);
+    s.request(r);
+    CkptVertex* a = s.capture(CkptPoint::Root, 10);
+    CkptVertex* b = s.capture(CkptPoint::PromptEnd, 60);
+    check(a->path_hash == ckpt_path_hash(kCkptHashSeed, r.data(), 10), "hash: the root's is the prefix hash at 10");
+    check(b->path_hash == ckpt_path_hash(kCkptHashSeed, r.data(), 60), "hash: the next capture's is the prefix hash at 60");
+    check(s.found(r) == b, "hash: the deepest node under the limit is found");
+    Seq other = r;
+    other[59] += 1;
+    check(s.found(other) == a, "hash: one token of difference falls back to the root");
+    check(s.tree.find(r.data(), r.size(), {}, 10, true, 0) == a, "hash: the limit is inclusive");
+    check(!s.tree.has_tool_response(r.data(), 0, 60), "tool result: none in a plain prompt");
+    r[40] = kToolResponse;
+    check(s.tree.has_tool_response(r.data(), 30, 60) && !s.tree.has_tool_response(r.data(), 41, 60),
+          "tool result: found from where the request goes on only");
+}
+
+// §3.1 "中止位置" (§12.5 "请求被中止"), the three stops the machine runs met (§15.3).  A prefill stopped exactly
+// where it is captures at the stop, and the retry goes on from there.  A stop on a position that has its node
+// captures nothing new.  A stop inside a chunk captures nothing, and the retry mounts the node it reaches.
+void stopped_requests() {
+    Sim s;
+    Seq r = run(0, 36);                       // the prompt: 36 tokens, its root at 30
+    s.request(r);
+    (void) s.capture(CkptPoint::Root, 30);
+    CkptVertex* p = s.capture(CkptPoint::PromptEnd, 32);
+    CkptVertex* a = s.capture(CkptPoint::Abort, 33);   // stopped between two windows, one token past the prompt end
+    check(a != nullptr && a->pos == 33 && !a->marked && a->has_state && a->kv != nullptr,
+          "stopped: a stop where the state is exact makes an unmarked node with the K/V since the last capture");
+    check(s.holds(a, 32) && s.holds(a, 30), "stopped: the stopped path's K/V is whole from the root");
+    s.held = Seq(r.begin(), r.begin() + 33);  // the session is exactly at the stop
+    s.request(r);                             // the retry: the same prompt
+    check(s.attach == a && a->marked, "stopped: the retry continues the session's end and marks the stopped node (" + where(s.attach) + ")");
+    check(!p->has_state && p->kv != nullptr, "stopped: the unmarked prompt end above it is cleared, its K/V stays");
+    (void) s.end(4);                          // 40
+    Seq b = cat(run(0, 30), run(900, 5));     // another conversation: the session moves elsewhere
+    s.request(b);
+    (void) s.end(3);
+    s.request(r);                             // the same prompt once more, still without its reply
+    check(s.attach == a, "stopped: with the session elsewhere the prompt mounts the stopped node again (" + where(s.attach) + ")");
+
+    // a stop on the chunk's end, where the prompt end was just captured: the capture is no cut
+    Sim t;
+    Seq q = run(200, 36);
+    t.request(q);
+    CkptVertex* root = t.capture(CkptPoint::Root, 30);
+    CkptVertex* pe = t.capture(CkptPoint::PromptEnd, 32);
+    check(t.capture(CkptPoint::Abort, 32) == nullptr && t.tree.stats().nodes == 2,
+          "stopped on a node: the capture at the stop is no cut, the tree keeps its two nodes");
+    t.held = Seq(q.begin(), q.begin() + 32);
+    t.request(q);
+    check(t.attach == pe && pe->marked && root->marked,
+          "stopped on a node: the retry continues the session's end and marks the prompt-end node (" + where(t.attach) + ")");
+
+    // a stop inside a chunk (S7a): nothing is captured and the session holds nothing the retry can continue
+    Sim u;
+    Seq w = run(300, 36);
+    u.request(w);
+    CkptVertex* root2 = u.capture(CkptPoint::Root, 30);
+    u.request(w);
+    check(u.attach == root2 && u.tree.stats().nodes == 1,
+          "stopped inside a chunk: no node for the stop, the retry mounts the root it reaches (" + where(u.attach) + ")");
+}
+
+// #879, and a capture that never completes
+void clearing() {
+    Sim s;
+    Seq r = run(0, 64);
+    s.request(r);
+    s.capture(CkptPoint::Root, 10);
+    (void) s.end(5);
+    s.tree.clear_all();
+    check(s.dropped == 2 && s.tree.bytes() == 0 && s.tree.tip() == nullptr && s.tree.stats().vertices == 0,
+          "clearing: every node's state is handed over and nothing is left");
+    check(s.found(r) == nullptr, "clearing: nothing is found after");
+    s.tree.on_request(nullptr, true, false);
+    CkptVertex* bare = s.tree.open(s.tree.root(), 20, ckpt_path_hash(kCkptHashSeed, r.data(), 20));
+    s.tree.set_tip(bare);
+    s.tree.close(bare);
+    check(s.tree.tip() == nullptr && s.tree.stats().vertices == 0, "clearing: a vertex without its capture leaves again");
+    check(s.tree.open(s.tree.root(), 0, 1) == nullptr, "clearing: no vertex at the tree root's own position");
+}
+}  // namespace
+
+int main() {
+    agent_loop();
+    edit_earlier_message();
+    regenerate();
+    switch_and_return();
+    pruning_order();
+    pruning_marked_last();
+    marked_cap();
+    pictures();
+    hashes();
+    clearing();
+    stopped_requests();
+    std::printf("ckpt_tree_test: %d checks, %d failures\n", checks, failures);
+    return failures == 0 ? 0 : 1;
+}
