@@ -251,8 +251,76 @@ void agent_loop() {
     check(s.dropped == 6, "agent loop: six node states were handed over on the way (" + std::to_string(s.dropped) + ")");
 }
 
-// §9 "回改上一条或更早的消息": the request goes back to the first user message's node; the turn after it is a fork
-// whose old side keeps its plain node until it is pruned
+// The agent loop as the template writes it back (§9): the reasoning comes back trimmed, so the request after a reply
+// mounts the reply's think end and never its generation end.  That generation end is below the mount, not above it:
+// §4's walk down clears it, and the loop leaves one chain forward wherever the mount falls back to
+void agent_loop_by_the_think_end() {
+    Sim s;
+    Seq r1 = cat(run(0, 10), user_msg(), header());   // 18: the first message
+    s.request(r1);
+    CkptVertex* root = s.capture(CkptPoint::Root, 10);
+    CkptVertex* p1 = s.capture(CkptPoint::PromptEnd, 14);
+    // the reply: a thinking block of 40 tokens (the think end is captured at its end), then 7 tokens of tool call
+    s.prompt = cat(s.prompt, run(18, 40, 5000));
+    CkptVertex* t1 = s.capture(CkptPoint::ThinkEnd, 58);
+    Seq seq1 = s.end(7);                              // 65
+    CkptVertex* g1 = s.tree.tip();
+    check(t1 != nullptr && g1 != nullptr && g1->parent == t1 && t1->parent == p1,
+          "think loop: the reply's captures hang prompt end, think end, generation end");
+    check(root->has_state && p1->has_state && t1->has_state && g1->has_state && s.tree.stats().nodes == 4,
+          "think loop: the first round leaves four nodes");
+
+    // turn 2: the tool result.  The history carries the reasoning trimmed, so the prompt leaves the reply at the
+    // think end: that is what it mounts
+    Seq r2 = cat(Seq(seq1.begin(), seq1.begin() + 58), run(58, 3, 7000), tool_msg(), header());   // 69
+    s.request(r2);
+    check(s.attach == t1 && !t1->boundary, "think loop: the tool result mounts the think end, which stays plain");
+    check(!p1->has_state && p1->kv != nullptr, "think loop: the prompt end above it is cleared, its K/V stays");
+    check(!g1->has_state && g1->kv != nullptr,
+          "think loop: the generation end the request passed over is cleared (it is below the mount), its K/V stays");
+    check(s.tree.stats().nodes == 2,
+          "think loop: two nodes from the root to the mount (" + std::to_string(s.tree.stats().nodes) + ")");
+    CkptVertex* p2 = s.capture(CkptPoint::PromptEnd, 65);
+    s.prompt = cat(s.prompt, run(69, 40, 5100));
+    CkptVertex* t2 = s.capture(CkptPoint::ThinkEnd, 109);
+    (void) s.end(7);                                  // 116
+    CkptVertex* g2 = s.tree.tip();
+    check(p2 != nullptr && p2->parent == t1 && t2 != nullptr && t2->parent == p2 && g2->parent == t2,
+          "think loop: the second round hangs under the think end the tool result mounted");
+    check(s.tree.stats().nodes == 5,
+          "think loop: after the second round the tree holds the root, the think end mounted and the round's three (" +
+              std::to_string(s.tree.stats().nodes) + ")");
+
+    // turn 3: another tool result; the last round's prompt end, think end and the generation end it passed over
+    // are gone one request later
+    Seq r3 = cat(Seq(s.held.begin(), s.held.begin() + 109), run(109, 3, 7100), tool_msg(), header());   // 120
+    s.request(r3);
+    check(s.attach == t2, "think loop: the third request mounts the second think end (" + where(s.attach) + ")");
+    check(!t1->has_state && t1->kv != nullptr && !g2->has_state && g2->kv != nullptr,
+          "think loop: the last round's think end and the generation end passed over are cleared one request later");
+    check(list(s.nodes_of(s.tree.tip())) == "10 109",
+          "think loop: the nodes from the root to the mount are the root and the think end (" + list(s.nodes_of(s.tree.tip())) + ")");
+    CkptVertex* p3 = s.capture(CkptPoint::PromptEnd, 116);
+    s.prompt = cat(s.prompt, run(120, 40, 5200));
+    CkptVertex* t3 = s.capture(CkptPoint::ThinkEnd, 160);
+    Seq seq3 = s.end(4);                              // 164: the final answer
+    CkptVertex* g3 = s.tree.tip();
+    check(p3 != nullptr && p3->parent == t2 && t3 != nullptr && t3->parent == p3 && g3->parent == t3,
+          "think loop: the third round hangs under the second think end");
+
+    // the loop ends: the user's message comes back trimmed as well, mounts the final answer's think end and makes it
+    // a boundary; the generation end beside it goes
+    Seq r4 = cat(Seq(seq3.begin(), seq3.begin() + 160), run(160, 2, 7300), user_msg(), header());   // 170
+    s.request(r4);
+    check(s.attach == t3 && t3->boundary, "think loop: the user's message mounts the final think end and makes it a boundary");
+    check(!p3->has_state && !g3->has_state && g3->kv != nullptr,
+          "think loop: the final round's prompt end and the generation end it passed over are cleared");
+    check(s.tree.stats().nodes == 2,
+          "think loop: two nodes are left, the root and the boundary (" + std::to_string(s.tree.stats().nodes) + ")");
+}
+
+// §9 "回改上一条或更早的消息": the request goes back to the first user message's node; the turn after it is a fork.
+// The old side keeps its vertex and K/V, and its plain node goes when the rewritten message mounts above it (§4)
 void edit_earlier_message() {
     Sim s;
     Seq first = cat(run(0, 10), user_msg(), header());
@@ -269,14 +337,55 @@ void edit_earlier_message() {
     check(s.attach == g1, "edit: the rewritten message mounts the first user message's node (" + where(s.attach) + ")");
     check(s.node_at(g2, 34) != nullptr && s.node_at(g2, 22) == g1,
           "edit: both sides of the fork are in the tree (the old reply's end at 34, the fork at 22)");
+    check(!g2->has_state && g2->kv != nullptr,
+          "edit: the old turn's node is cleared when the rewritten message mounts above it; its vertex and K/V stay");
     (void) s.end(3);
-    check(g2->has_state && !g2->boundary && g1->children.size() == 2, "edit: the old turn stays an plain side branch");
+    check(g1->children.size() == 2, "edit: the fork keeps both replies");
     check(s.holds(s.tree.tip(), 22) && s.holds(s.tree.tip(), 10), "edit: the new path's K/V is whole from the root");
 }
 
+// §4's walk down stops at a boundary: what hangs under one is a later round of some continuation, and a request that
+// mounts above the fork (an edit, a regenerate) does not touch it.  A root capture is never walked down: every
+// conversation hangs under it
+void segment_stops_at_boundary() {
+    Sim s;
+    Seq r1 = cat(run(0, 10), user_msg(), header());   // 18
+    s.request(r1);
+    CkptVertex* root = s.capture(CkptPoint::Root, 10);
+    Seq seq1 = s.end(4);                              // 22: the reply to message 1
+    CkptVertex* g1 = s.tree.tip();                    // under the root
+    s.request(cat(seq1, user_msg(), header()));       // message 2: mounts g1, which becomes a boundary
+    CkptVertex* p2 = s.capture(CkptPoint::PromptEnd, 26);
+    Seq seq2 = s.end(3);                              // 31
+    CkptVertex* g2 = s.tree.tip();                    // under p2
+    s.request(cat(seq2, user_msg(), header()));       // message 3: mounts g2, a boundary; p2 above it goes
+    CkptVertex* p3 = s.capture(CkptPoint::PromptEnd, 35);
+    (void) s.end(2);                                  // 41
+    CkptVertex* g3 = s.tree.tip();                    // the old continuation's last round, under the boundary g2
+    check(g1->boundary && g2->boundary && g2->has_state && p3->has_state && g3->has_state,
+          "segment: two boundaries, and the last round's two nodes under the second");
+
+    // message 2 rewritten: the request mounts the boundary g1, above the fork.  The boundary g2 below is not
+    // entered, and the round under it stays
+    Seq again = cat(seq1, Seq{kTurn, kUserRole, 70, 72}, header());
+    s.request(again);
+    check(s.attach == g1, "segment: the rewritten message mounts the boundary (" + where(s.attach) + ")");
+    check(!p2->has_state, "segment: the plain prompt end between the boundaries went when message 3 mounted below it");
+    check(g2->has_state && g2->boundary && p3->has_state && g3->has_state,
+          "segment: the boundary below the mount and the round under it are left alone");
+    (void) s.end(3);
+
+    // a new conversation mounts the root: nothing below it goes
+    Seq other = cat(run(0, 10), Seq{kTurn, kUserRole, 70, 73}, header());
+    s.request(other);
+    check(s.attach == root, "segment: the new conversation mounts the root (" + where(s.attach) + ")");
+    check(g1->has_state && g2->has_state && p3->has_state && g3->has_state,
+          "segment: a mount on a root capture clears nothing below it");
+}
+
 // §9 "重新生成上一轮": the request is the last prompt without its reply; it mounts the prompt-end node four tokens
-// before its end, and the discarded reply stays as a side branch.  A prompt end never takes the mark: it lives for
-// the one request past its own
+// before its end, and the discarded reply's node below it is cleared (its vertex and K/V stay on the side branch).
+// A prompt end never takes the mark: it lives for the one request past its own
 void regenerate() {
     Sim s;
     Seq r1 = cat(run(0, 36), user_msg(), header());   // 44
@@ -285,17 +394,20 @@ void regenerate() {
     CkptVertex* p1 = s.capture(CkptPoint::PromptEnd, 40);
     (void) s.end(5);                          // 45
     CkptVertex* g1 = s.tree.tip();
-    s.request(r1);                            // the same prompt, without the reply: shorter than what is held
+    s.request(r1);                            // the same prompt, without its reply: shorter than what is held
     check(s.attach == p1, "regenerate: the request mounts the prompt-end node (" + where(s.attach) + ")");
     check(!p1->boundary, "regenerate: a prompt end never becomes a boundary, a regenerate included");
-    check(g1->has_state && !g1->boundary, "regenerate: the discarded reply's node stays, plain, on its side branch");
+    check(!g1->has_state && !g1->boundary && g1->kv != nullptr,
+          "regenerate: the discarded reply's node is cleared when the regenerate mounts above it; its vertex and K/V stay");
     check(s.tree.tip() == p1, "regenerate: the request's captures go under the prompt-end node");
     check(s.capture(CkptPoint::PromptEnd, 40) == nullptr, "regenerate: a capture at the node of attachment is no cut");
     (void) s.end(7);
-    check(p1->children.size() == 2, "regenerate: the fork keeps both replies");
+    CkptVertex* g2 = s.tree.tip();
+    check(p1->children.size() == 2 && g2 != g1 && g2->has_state, "regenerate: the fork keeps both replies, the new one's node whole");
 
-    // the prompt end goes when the next request passes it by
-    s.request(s.end(0));                      // nothing new: the same prompt again
+    // the prompt end goes when the next request passes it by: the user's message after the new reply mounts that end
+    s.request(cat(s.end(0), user_msg(), header()));
+    check(s.attach == g2 && g2->boundary, "regenerate: the message after the new reply mounts its end (" + where(s.attach) + ")");
     check(!p1->has_state && p1->kv != nullptr, "regenerate: the prompt end above the node of attachment is cleared");
 }
 
@@ -469,7 +581,8 @@ void think_end() {
     s.request(r2);
     check(s.attach == t, "think end: the request after the block mounts the think end (" + where(s.attach) + ")");
     check(t->boundary, "think end: the mount makes it a boundary");
-    check(g1->has_state, "think end: the superseded generation end stays as a side branch (it is not above the mount)");
+    check(!g1->has_state && g1->kv != nullptr,
+          "think end: the generation end the request passed over is cleared (it is below the mount, not above), its K/V stays");
     check(!p1->has_state && p1->kv != nullptr && root->has_state,
           "think end: the plain prompt end above it is cleared, the root stays");
     s.capture(CkptPoint::PromptEnd, 30);
@@ -482,10 +595,13 @@ void think_end() {
     u.capture(CkptPoint::Root, 10);
     CkptVertex* up = u.capture(CkptPoint::PromptEnd, 14);
     u.prompt = cat(u.prompt, run(18, 4, 5000));
-    (void) u.capture(CkptPoint::ThinkEnd, 18);
+    u.prompt = cat(u.prompt, run(18, 4, 5000));
+    CkptVertex* ut = u.capture(CkptPoint::ThinkEnd, 18);
     Seq q2 = cat(Seq(u.prompt.begin(), u.prompt.begin() + 14), run(18, 5, 6000), header());
     u.request(q2);
     check(u.attach == up, "think end: a different thinking block mounts the prompt end below it (" + where(u.attach) + ")");
+    check(ut != nullptr && !ut->has_state && ut->kv != nullptr,
+          "think end: the think end the request passed over is cleared (the segment below the mount), its K/V stays");
 
     // the dump names the think end 4
     const std::string d = s.tree.structure_dump();
@@ -667,7 +783,9 @@ void dumping() {
 int main() {
     last_turn_tool();
     agent_loop();
+    agent_loop_by_the_think_end();
     edit_earlier_message();
+    segment_stops_at_boundary();
     regenerate();
     switch_and_return();
     pruning_order();

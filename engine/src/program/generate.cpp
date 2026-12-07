@@ -20229,8 +20229,11 @@ int main(int argc, char** argv) {
                         : nullptr;
                     resume = tree_node != nullptr ? tree_node->pos : 0;
                 }
-                // §4, at the request's arrival: the plain nodes above the one it mounts through are cleared, and
-                // that one becomes a boundary when the request goes on from it with something that is not a tool result.
+                // §4, at the request's arrival: the plain nodes above the one it mounts through are cleared, and so
+                // are those of the plain segment below it (the captures the request before left under it that this one
+                // did not come back through: a reply's generation end when the request mounts its think end; never
+                // under a root capture); and that one becomes a boundary when the request goes on from it with
+                // something that is not a tool result.
                 // The appended segment is a tool result when the turn it opens - the request's last turn token, the
                 // generation header's own excepted - has a tool role; both pieces of the verdict are the tokenizer's
                 // ids, printed at the startup line above

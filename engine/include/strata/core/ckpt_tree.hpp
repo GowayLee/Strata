@@ -8,11 +8,12 @@
 //
 // A node may be a BOUNDARY (§2, §4): it says a user's message mounts here, and only three kinds of node can be one -
 // the root (born one), a generation end and a think end (the next request's verdict makes them one).  The plain nodes
-// above the node the request attaches to are cleared when it arrives (their state goes, the vertex and its K/V stay,
-// so every path from the root stays K/V-complete).  A prompt end or a stopped position is never a boundary: each
-// lives for one request past its own, which is what discarding a generation and resuming after a stop need (§9).
-// There is no count cap: the budget is the only bound, and pruning scores boundaries like anything else - they are
-// stops on the way up, not exemptions (§7).
+// above the node the request attaches to are cleared when it arrives, and so are those of the plain segment right
+// below it: the captures the request before left under it that this one did not come back through (their state goes,
+// the vertex and its K/V stay, so every path from the root stays K/V-complete).  A prompt end or a stopped position
+// is never a boundary: each lives for one request past its own, which is what discarding a generation and resuming
+// after a stop need (§9).  There is no count cap: the budget is the only bound, and pruning scores boundaries like
+// anything else - they are stops on the way up, not exemptions (§7).
 //
 // When the bytes go past the budget, paths lose their tails, the one first whose "idle time / rebuild cost" is
 // largest (§7); the path the running request is on is never cut.  CPU only: the copies to and from the device are the
@@ -187,7 +188,8 @@ public:
                      bool cvec, uint64_t loop_key) const;
 
     /// §4, a request arrives at `n` (nullptr: there is no node at its attach position): the plain nodes above it are
-    /// cleared, and it becomes a boundary when the request goes on from it, its last turn is a user message
+    /// cleared, and those of the plain segment below it too, unless `n` is a root capture (every conversation hangs
+    /// under one); and it becomes a boundary when the request goes on from it, its last turn is a user message
     /// (`tool_turn` is the caller's verdict, ckpt_tree_last_turn_tool), and it is a generation end or a think end.
     /// The tree does not read the tokens.
     void on_request(CkptVertex* n, bool continues_after, bool tool_turn);
@@ -224,6 +226,9 @@ private:
     bool prune_one(const std::function<void(const PruneInfo&)>* on_prune);
     /// The vertices from `leaf` up to (not including) `stop` go; what they held, in bytes
     int64_t prune(CkptVertex* leaf, CkptVertex* stop);
+    /// §4, the plain nodes of the segment below `v`: those of its plain children and, below them, theirs.  A boundary
+    /// child is a later round's: it is neither cleared nor entered
+    void clear_segment_below(CkptVertex* v);
     static bool images_below_equal(const std::vector<ConversationImageKey>& imgs, int64_t pos,
                                    const std::vector<ConversationImageKey>& node);
 
@@ -309,10 +314,21 @@ inline void CkptTree::on_request(CkptVertex* n, bool continues_after, bool tool_
     if (n == nullptr || n->parent == nullptr) return;
     for (CkptVertex* a = n->parent; a != nullptr && a->parent != nullptr; a = a->parent)
         if (!a->boundary) clear(a);
+    // the request before left its captures under `n` (a prompt end, a think end, a generation end, a stop) and this
+    // one mounts `n` without coming back through them: they are below the mount, not above it
+    if (n->point != CkptPoint::Root) clear_segment_below(n);
     if (continues_after && !tool_turn &&
         (n->point == CkptPoint::GenerationEnd || n->point == CkptPoint::ThinkEnd))
         n->boundary = true;
     touch(n);
+}
+
+inline void CkptTree::clear_segment_below(CkptVertex* v) {
+    for (const auto& c : v->children) {
+        if (c->boundary) continue;
+        clear(c.get());
+        clear_segment_below(c.get());
+    }
 }
 
 inline void CkptTree::ancestors(CkptVertex* n, std::vector<CkptVertex*>& out) {
