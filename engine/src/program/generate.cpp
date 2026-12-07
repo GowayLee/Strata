@@ -577,7 +577,7 @@ std::vector<int64_t> ckpt_tree_token_list_env(const char* name, const std::vecto
 // STRATA_CKPT_TREE_TOOL_ROLES: the role tokens of a tool-result turn (13766, `tool`: the Qwen4 template in use
 // writes one as <|im_start|>tool\n...\n<|im_end|>).  Such a turn in what a request appends means the same as a
 // <tool_response>.  Both ids belong to the tokenizer: a model with another vocabulary needs them set here, or its
-// tool results are taken for continuations and keep their nodes marked.
+// tool results are taken for continuations, and their nodes stay plain.
 std::vector<int64_t> ckpt_tree_tool_roles_env() {
     static const std::vector<int64_t> roles = [] { return ckpt_tree_token_list_env("STRATA_CKPT_TREE_TOOL_ROLES", {13766}); }();   // tool
     return roles;
@@ -15491,9 +15491,9 @@ int main(int argc, char** argv) {
             // (§7: every tail the budget lets go is a line of the serve log)
             if (!ckpt_tree.make_room(need, ckpt_tree_admit, [&](const strata::core::CkptTree::PruneInfo& p) {
                     std::fprintf(stderr, "strata serve: ckpt tree: for the capture at %lld the budget lets a tail go: from the leaf at "
-                                         "%lld up to %lld, %lld tokens of K/V, %zu node%s (%zu marked), idle %.1f s, %lld MiB\n",
+                                         "%lld up to %lld, %lld tokens of K/V, %zu node%s, idle %.1f s, %lld MiB\n",
                                  (long long) pos, (long long) p.leaf_pos, (long long) p.stop_pos, (long long) p.cells, p.nodes,
-                                 p.nodes == 1 ? "" : "s", p.marked, p.idle_s, (long long) (p.bytes >> 20));
+                                 p.nodes == 1 ? "" : "s", p.idle_s, (long long) (p.bytes >> 20));
                 }))
                 return skip("the budget or the RAM floor leaves no room for it (" + std::to_string(need >> 20) + " MiB wanted, " +
                             std::to_string((long long) (ckpt_tree.bytes() >> 20)) + " of " +
@@ -15539,16 +15539,16 @@ int main(int argc, char** argv) {
                 ckpt_tree.set_state(v, std::move(c));
             }
             if (kv) ckpt_tree.set_kv(v, std::move(kv));
-            if (kind == strata::core::CkptPoint::Root) ckpt_tree.mark(v);   // (§3.1: the root starts marked)
+            if (kind == strata::core::CkptPoint::Root) ckpt_tree.mark_boundary(v);   // (§3.1: the root starts as the boundary)
             pool_topup();
             static const char* const point_name[] = {"the root", "the prompt end", "the generation end", "a stopped request",
                                                      "the think end"};
             const strata::core::CkptTree::Stats st = ckpt_tree.stats();
             std::fprintf(stderr, "strata serve: ckpt tree: captured %s at %lld (%s%s%s) in %.1f ms: sync %.1f, state %.1f, K/V %.1f; "
-                                 "tree: %zu vertices, %zu nodes, %zu marked, %lld MiB\n",
+                                 "tree: %zu vertices, %zu nodes, %lld MiB\n",
                          point_name[(size_t) kind], (long long) pos, want_kv ? "K/V of the branch" : "no new K/V",
                          want_state ? ", the state" : "", (want_state || want_kv) ? "" : " (it was there)",
-                         since(t0), sync_ms, state_ms, kv_ms, st.vertices, st.nodes, st.marked, (long long) (st.bytes >> 20));
+                         since(t0), sync_ms, state_ms, kv_ms, st.vertices, st.nodes, (long long) (st.bytes >> 20));
             ckpt_tree_dump();
             return v;
         };
@@ -20229,8 +20229,8 @@ int main(int argc, char** argv) {
                         : nullptr;
                     resume = tree_node != nullptr ? tree_node->pos : 0;
                 }
-                // §4, at the request's arrival: the unmarked nodes above the one it mounts through are cleared, and
-                // that one is marked when the request goes on from it with something that is not a tool result.
+                // §4, at the request's arrival: the plain nodes above the one it mounts through are cleared, and
+                // that one becomes a boundary when the request goes on from it with something that is not a tool result.
                 // The appended segment is a tool result when the turn it opens - the request's last turn token, the
                 // generation header's own excepted - has a tool role; both pieces of the verdict are the tokenizer's
                 // ids, printed at the startup line above
@@ -20243,11 +20243,11 @@ int main(int argc, char** argv) {
                 const strata::core::CkptTree::Stats st = ckpt_tree.stats();
                 const size_t cleared = nodes_before - st.nodes;
                 std::fprintf(stderr, "strata serve: ckpt tree: a request of %lld tokens mounts %s (reused %lld; the cells agree "
-                                     "to %lld); %zu node%s cleared%s; tree: %zu vertices, %zu nodes, %zu marked, %lld MiB\n",
+                                     "to %lld); %zu node%s cleared%s; tree: %zu vertices, %zu nodes, %lld MiB\n",
                              (long long) n, from_live ? "the session's end" : tree_node != nullptr ? "a node" : "nothing: read from token 0",
                              (long long) resume, (long long) tree_common, cleared, cleared == 1 ? "" : "s",
-                             tree_tool_turn ? "; a tool-result turn, its node stays unmarked" : "",
-                             st.vertices, st.nodes, st.marked, (long long) (st.bytes >> 20));
+                             tree_tool_turn ? "; a tool-result turn, no boundary is kept here" : "",
+                             st.vertices, st.nodes, (long long) (st.bytes >> 20));
                 ckpt_tree_dump();
             }
 #ifdef STRATA_WITH_LOOP

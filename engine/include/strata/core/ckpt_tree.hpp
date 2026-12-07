@@ -6,13 +6,13 @@
 // each prompt, the end of a thinking block, the end of each generation, and where a request was stopped - and each
 // capture is one vertex under the request's last one.
 //
-// A node's mark is a BOUNDARY mark (§2, §4): it says a user's message mounts here, and only three kinds of node can
-// carry one - the root (born marked), a generation end and a think end (marked by the next request's verdict).  The
-// unmarked nodes above the node the request attaches to are cleared when it arrives (their state goes, the vertex and
-// its K/V stay, so every path from the root stays K/V-complete).  A prompt end or a stopped position never carries a
-// mark: each lives for one request past its own, which is what discarding a generation and resuming after a stop
-// need (§9).  There is no count cap and no mark time: the budget is the only bound, and pruning scores boundaries
-// like anything else - they are stops on the way up, not exemptions (§7).
+// A node may be a BOUNDARY (§2, §4): it says a user's message mounts here, and only three kinds of node can be one -
+// the root (born one), a generation end and a think end (the next request's verdict makes them one).  The plain nodes
+// above the node the request attaches to are cleared when it arrives (their state goes, the vertex and its K/V stay,
+// so every path from the root stays K/V-complete).  A prompt end or a stopped position is never a boundary: each
+// lives for one request past its own, which is what discarding a generation and resuming after a stop need (§9).
+// There is no count cap: the budget is the only bound, and pruning scores boundaries like anything else - they are
+// stops on the way up, not exemptions (§7).
 //
 // When the bytes go past the budget, paths lose their tails, the one first whose "idle time / rebuild cost" is
 // largest (§7); the path the running request is on is never cut.  CPU only: the copies to and from the device are the
@@ -86,7 +86,7 @@ struct CkptVertex {
     std::vector<std::unique_ptr<CkptVertex>> children;
     uint64_t path_hash = 0;        ///< of tokens [0, pos)
     CkptPoint point = CkptPoint::PromptEnd;   ///< the capture that last gave this vertex its state (§12.6's dump reads it)
-    bool marked = false;           ///< a boundary: a user's message mounts here (§2: root, generation end, think end only)
+    bool boundary = false;         ///< a user's message mounts here (§2: root, generation end, think end only)
     bool has_state = false;
     bool cvec = true;              ///< the control vector the state and the K/V were read with
     uint64_t loop_key = 0;         ///< the loop mode they were read with
@@ -138,20 +138,20 @@ public:
     int64_t bytes() const { return used_; }
 
     struct Stats {
-        size_t vertices = 0, nodes = 0, marked = 0;
+        size_t vertices = 0, nodes = 0;
         int64_t bytes = 0;
     };
     Stats stats() const;
 
     /// One log line's body for the webui (§12.6 step 3): `structure v1 now <epoch> rate <r> tip <id> n <k>` followed
     /// by k records `id par point pos flags bytes idle` — every vertex but the tree's own root, in DFS pre-order, with
-    /// its parent's id (-1: the tree's own root), its capture point, its position, its flags (bit 0 marked, bit 1 has
-    /// state), its K/V's bytes, and how long the path through it has been idle. The epoch anchors `now` to wall time.
+    /// its parent's id (-1: the tree's own root), its capture point, its position, its flags (bit 0: the state is
+    /// there), its K/V's bytes, and how long the path through it has been idle. The epoch anchors `now` to wall time.
     std::string structure_dump() const;
 
     /// The child of `parent` at `pos` whose tokens hash to `path_hash` and that was read with the same steering (the
     /// control vector, the loop mode: they change every cell), made when it is not there (no state, no K/V,
-    /// unmarked; its steering is the one given).  `pos` is past the parent's.  Null: no such parent, or no position
+    /// no state and no K/V; its steering is the one given).  `pos` is past the parent's.  Null: no such parent, or no position
     /// past it.
     CkptVertex* open(CkptVertex* parent, int64_t pos, uint64_t path_hash, bool cvec = true, uint64_t loop_key = 0);
     /// A vertex that never got its capture (no state, no K/V, no children) leaves again
@@ -164,7 +164,7 @@ public:
         if (!v->has_state) return;
         ConversationCheckpoint state = std::move(v->state);
         v->has_state = false;
-        v->marked = false;
+        v->boundary = false;
         used_ -= (int64_t) state.bytes();
         if (drop_) drop_(std::move(state));
     }
@@ -174,10 +174,10 @@ public:
         v->kv = std::move(kv);
         used_ += (int64_t) (v->kv ? v->kv->bytes() : 0);
     }
-    /// Marks a node taken at a root capture (§3.1: the root starts marked)
-    void mark(CkptVertex* v) {
-        if (v == nullptr || !v->has_state || v->marked) return;
-        v->marked = true;
+    /// Makes a node taken at a root capture a boundary (§3.1: the root starts as one)
+    void mark_boundary(CkptVertex* v) {
+        if (v == nullptr || !v->has_state || v->boundary) return;
+        v->boundary = true;
     }
 
     /// The deepest node whose tokens start `ids` and whose pictures are the request's, read with the same control
@@ -186,8 +186,8 @@ public:
     CkptVertex* find(const int32_t* ids, size_t n, const std::vector<ConversationImageKey>& imgs, int64_t limit,
                      bool cvec, uint64_t loop_key) const;
 
-    /// §4, a request arrives at `n` (nullptr: there is no node at its attach position): the unmarked nodes above it
-    /// are cleared, and it takes the boundary mark when the request goes on from it, its last turn is a user message
+    /// §4, a request arrives at `n` (nullptr: there is no node at its attach position): the plain nodes above it are
+    /// cleared, and it becomes a boundary when the request goes on from it, its last turn is a user message
     /// (`tool_turn` is the caller's verdict, ckpt_tree_last_turn_tool), and it is a generation end or a think end.
     /// The tree does not read the tokens.
     void on_request(CkptVertex* n, bool continues_after, bool tool_turn);
@@ -201,7 +201,7 @@ public:
     struct PruneInfo {
         int64_t leaf_pos = 0, stop_pos = 0;   ///< the leaf; the vertex below the tail (the tree's root: 0)
         int64_t cells = 0;                    ///< the K/V that went, in tokens
-        size_t nodes = 0, marked = 0;         ///< the states that went, and of them the marked ones
+        size_t nodes = 0;                     ///< the states that went
         int64_t bytes = 0;                    ///< what went in all
         double idle_s = 0.0;                  ///< since the tail's path was last used
     };
@@ -308,10 +308,10 @@ inline bool CkptTree::images_below_equal(const std::vector<ConversationImageKey>
 inline void CkptTree::on_request(CkptVertex* n, bool continues_after, bool tool_turn) {
     if (n == nullptr || n->parent == nullptr) return;
     for (CkptVertex* a = n->parent; a != nullptr && a->parent != nullptr; a = a->parent)
-        if (!a->marked) clear(a);
+        if (!a->boundary) clear(a);
     if (continues_after && !tool_turn &&
         (n->point == CkptPoint::GenerationEnd || n->point == CkptPoint::ThinkEnd))
-        n->marked = true;
+        n->boundary = true;
     touch(n);
 }
 
@@ -330,7 +330,6 @@ inline CkptTree::Stats CkptTree::stats() const {
         ++s.vertices;
         if (!v->has_state) continue;
         ++s.nodes;
-        s.marked += v->marked ? 1 : 0;
         s.bytes += (int64_t) v->state.bytes();
     }
     for (const CkptVertex* v : verts_) s.bytes += v->kv ? (int64_t) v->kv->bytes() : 0;
@@ -354,7 +353,7 @@ inline std::string CkptTree::structure_dump() const {
     const Time t = now();
     for (const CkptVertex* v : order) {
         s << " " << id_of[v] << " " << (v->parent != root_.get() ? id_of[v->parent] : -1) << " " << (int) v->point
-          << " " << v->pos << " " << ((v->marked ? 1 : 0) | (v->has_state ? 2 : 0)) << " "
+          << " " << v->pos << " " << (v->has_state ? 1 : 0) << " "
           << (v->kv ? (int64_t) v->kv->bytes() : 0) << " " << std::chrono::duration<double>(t - v->used).count();
     }
     return s.str();
@@ -385,11 +384,11 @@ inline bool CkptTree::prune_one(const std::function<void(const PruneInfo&)>* on_
         if (!leaf->children.empty() || leaf->parent == nullptr) continue;
         Cand c{leaf, nullptr, 0, 0.0, leaf->used};
         Time newest = leaf->used;
-        // the tail is the leaf and the unmarked pass-through vertices above it: it stops below the first fork, the
+        // the tail is the leaf and the plain pass-through vertices above it: it stops below the first fork, the
         // first boundary, or the running request's path (a boundary's own segment is a tail of one once its subtree
         // has gone, §7.3)
         for (CkptVertex* a = leaf; a != nullptr && a->parent != nullptr; a = a->parent) {
-            if (a != leaf && (a->children.size() >= 2 || a->marked)) break;
+            if (a != leaf && (a->children.size() >= 2 || a->boundary)) break;
             if (on_live_path(a)) { c.stop = nullptr; break; }
             c.cells += a->pos - a->parent->pos;
             newest = std::max(newest, a->used);
@@ -398,7 +397,7 @@ inline bool CkptTree::prune_one(const std::function<void(const PruneInfo&)>* on_
         if (c.stop == nullptr || c.cells <= 0) continue;
         const double idle = std::chrono::duration<double>(t - newest).count();
         c.score = idle / ((double) c.cells / read_rate_);
-        // the largest idle time per second of re-reading, then the longer one; a mark plays no part (§7.3)
+        // the largest idle time per second of re-reading, then the longer one; being a boundary plays no part (§7.3)
         if (!have || c.score > best.score || (c.score == best.score && c.cells > best.cells)) {
             best = c;
             best.newest = newest;
@@ -414,7 +413,6 @@ inline bool CkptTree::prune_one(const std::function<void(const PruneInfo&)>* on_
     for (CkptVertex* a = best.leaf; a != nullptr && a != best.stop && a->parent != nullptr; a = a->parent) {
         if (!a->has_state) continue;
         ++info.nodes;
-        info.marked += a->marked ? 1 : 0;
     }
     info.bytes = prune(best.leaf, best.stop);
     if (on_prune != nullptr && *on_prune) (*on_prune)(info);

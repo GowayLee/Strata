@@ -1,7 +1,7 @@
 // ckpt-tree v2's host half (include/strata/core/ckpt_tree.hpp): the §9 scenes of ckpt-tree-v2设计文档.md played on
 // the tree the way generate.cpp's serve loop drives it - a request attaches (to the node at the end of what the
-// session holds, or to the deepest node that starts its prompt), the unmarked nodes above go, the boundary kinds of
-// node take the mark or not, the captures hang under the last one - and §7's pruning order, boundaries included by
+// session holds, or to the deepest node that starts its prompt), the plain nodes above go, the boundary kinds of
+// node become a boundary or not, the captures hang under the last one - and §7's pruning order, boundaries included by
 // their score like anything else.  Header-only, no model.
 #include "strata/core/ckpt_tree.hpp"
 
@@ -101,7 +101,7 @@ struct Sim {
             kv->layers[0].k.resize((size_t) (pos - parent->pos) * 16);
             tree.set_kv(v, std::move(kv));
         }
-        if (kind == CkptPoint::Root) tree.mark(v);
+        if (kind == CkptPoint::Root) tree.mark_boundary(v);
         tree.set_tip(v);
         return v;
     }
@@ -138,12 +138,12 @@ struct Sim {
             if (a->has_state) out.push_back(a->pos);
         return out;
     }
-    std::vector<int64_t> marked_of(CkptVertex* v) {
+    std::vector<int64_t> boundaries_of(CkptVertex* v) {
         std::vector<CkptVertex*> path;
         CkptTree::path(v, path);
         std::vector<int64_t> out;
         for (const CkptVertex* a : path)
-            if (a->has_state && a->marked) out.push_back(a->pos);
+            if (a->has_state && a->boundary) out.push_back(a->pos);
         return out;
     }
     CkptVertex* node_at(CkptVertex* from, int64_t pos) {
@@ -198,7 +198,7 @@ void last_turn_tool() {
     check(!tool_verdict(weird), "verdict: the last turn token wins, an earlier tool turn does not");
 }
 
-// Figure 1 and the agent loop: tool turns leave their node unmarked, a user message's node takes the mark
+// Figure 1 and the agent loop: tool turns leave their node plain, a user message's node makes one
 void agent_loop() {
     Sim s;
     Seq r1 = cat(run(0, 10), user_msg(), header());   // a system prompt of 10, a first message, the header
@@ -208,9 +208,9 @@ void agent_loop() {
     CkptVertex* p1 = s.capture(CkptPoint::PromptEnd, 14);
     Seq seq1 = s.end(6);                     // 24
     CkptVertex* g1 = s.tree.tip();
-    check(root != nullptr && root->marked && root->has_state, "agent loop: the root is captured marked");
-    check(p1 != nullptr && p1->pos == 14 && !p1->marked && g1->pos == 24 && !g1->marked,
-          "agent loop: the prompt end (four tokens left) and the generation end are unmarked");
+    check(root != nullptr && root->boundary && root->has_state, "agent loop: the root is captured as the boundary");
+    check(p1 != nullptr && p1->pos == 14 && !p1->boundary && g1->pos == 24 && !g1->boundary,
+          "agent loop: the prompt end (four tokens left) and the generation end are plain");
     check(s.holds(g1, 14) && s.holds(g1, 10), "agent loop: the path's K/V runs from the root through the prompt end");
 
     // turn 2: the tool result continues what the session holds
@@ -218,11 +218,11 @@ void agent_loop() {
     s.request(r2);
     check(s.attach == g1, "agent loop: turn 2 attaches to the generation end (" + where(s.attach) + ")");
     check(!p1->has_state && p1->kv != nullptr, "agent loop: turn 1's prompt end is cleared, its K/V stays");
-    check(!g1->marked, "agent loop: a tool result does not mark");
+    check(!g1->boundary, "agent loop: a tool result does not make a boundary");
     s.capture(CkptPoint::PromptEnd, 28);
     Seq seq2 = s.end(4);                     // 32
     CkptVertex* g2 = s.tree.tip();
-    check(list(s.marked_of(g2)) == "10", "agent loop: after a tool turn the root is the path's one marked node (" + list(s.marked_of(g2)) + ")");
+    check(list(s.boundaries_of(g2)) == "10", "agent loop: after a tool turn the root is the path's one boundary (" + list(s.boundaries_of(g2)) + ")");
 
     // turn 3: another tool result; turn 2's two nodes go
     Seq r3 = cat(seq2, tool_msg(), header());
@@ -234,10 +234,10 @@ void agent_loop() {
     Seq seq3 = s.end(4);                     // 48
     CkptVertex* g3 = s.tree.tip();
 
-    // the loop ends: the user's message marks the node it follows
+    // the loop ends: the user's message makes the node it follows a boundary
     Seq r4 = cat(seq3, user_msg(), header());
     s.request(r4);
-    check(s.attach == g3 && g3->marked, "agent loop: a user message marks the node it follows (" + where(s.attach) + ")");
+    check(s.attach == g3 && g3->boundary, "agent loop: a user message makes the node it follows a boundary (" + where(s.attach) + ")");
     check(list(s.nodes_of(g3)) == "10 48", "agent loop: the last tool turn's nodes are cleared (" + list(s.nodes_of(g3)) + ")");
     s.capture(CkptPoint::PromptEnd, 52);
     Seq seq4 = s.end(3);                     // 59
@@ -245,14 +245,14 @@ void agent_loop() {
 
     Seq r5 = cat(seq4, user_msg(), header());
     s.request(r5);
-    check(s.attach == g4 && g4->marked, "agent loop: the second user message marks its node");
-    check(list(s.marked_of(g4)) == "10 48 59", "agent loop: the marked nodes are the root and the user mounts (" + list(s.marked_of(g4)) + ")");
+    check(s.attach == g4 && g4->boundary, "agent loop: the second user message makes its node a boundary");
+    check(list(s.boundaries_of(g4)) == "10 48 59", "agent loop: the boundaries are the root and the user mounts (" + list(s.boundaries_of(g4)) + ")");
     check(s.tree.stats().nodes == 3, "agent loop: three nodes on the active path: two user mounts and the node of attachment");
     check(s.dropped == 6, "agent loop: six node states were handed over on the way (" + std::to_string(s.dropped) + ")");
 }
 
 // §9 "回改上一条或更早的消息": the request goes back to the first user message's node; the turn after it is a fork
-// whose old side keeps its unmarked node until it is pruned
+// whose old side keeps its plain node until it is pruned
 void edit_earlier_message() {
     Sim s;
     Seq first = cat(run(0, 10), user_msg(), header());
@@ -261,7 +261,7 @@ void edit_earlier_message() {
     Seq seq = s.end(4);                       // 18: the reply to message 1
     CkptVertex* g1 = s.tree.tip();
     s.request(cat(seq, user_msg(), header()));          // message 2: marks g1
-    check(g1->marked, "edit: the second message marks the first's reply");
+    check(g1->boundary, "edit: the second message makes the first's reply a boundary");
     (void) s.end(4);                          // 26
     CkptVertex* g2 = s.tree.tip();
     Seq again = cat(seq, Seq{kTurn, kUserRole, 70, 72}, header());   // message 2, rewritten after the same reply
@@ -270,7 +270,7 @@ void edit_earlier_message() {
     check(s.node_at(g2, 34) != nullptr && s.node_at(g2, 22) == g1,
           "edit: both sides of the fork are in the tree (the old reply's end at 34, the fork at 22)");
     (void) s.end(3);
-    check(g2->has_state && !g2->marked && g1->children.size() == 2, "edit: the old turn stays an unmarked side branch");
+    check(g2->has_state && !g2->boundary && g1->children.size() == 2, "edit: the old turn stays an plain side branch");
     check(s.holds(s.tree.tip(), 22) && s.holds(s.tree.tip(), 10), "edit: the new path's K/V is whole from the root");
 }
 
@@ -287,8 +287,8 @@ void regenerate() {
     CkptVertex* g1 = s.tree.tip();
     s.request(r1);                            // the same prompt, without the reply: shorter than what is held
     check(s.attach == p1, "regenerate: the request mounts the prompt-end node (" + where(s.attach) + ")");
-    check(!p1->marked, "regenerate: a prompt end never carries the mark, a regenerate included");
-    check(g1->has_state && !g1->marked, "regenerate: the discarded reply's node stays, unmarked, on its side branch");
+    check(!p1->boundary, "regenerate: a prompt end never becomes a boundary, a regenerate included");
+    check(g1->has_state && !g1->boundary, "regenerate: the discarded reply's node stays, plain, on its side branch");
     check(s.tree.tip() == p1, "regenerate: the request's captures go under the prompt-end node");
     check(s.capture(CkptPoint::PromptEnd, 40) == nullptr, "regenerate: a capture at the node of attachment is no cut");
     (void) s.end(7);
@@ -314,15 +314,15 @@ void switch_and_return() {
     s.request(r2);                            // shares 5 tokens with what is held: no continuation
     check(s.attach == nullptr, "switch: a conversation with no node reads from token 0");
     CkptVertex* root_b = s.capture(CkptPoint::Root, 20);
-    check(root_b != nullptr && root_b != root_a && root_b->parent == root_a->parent && root_b->marked,
+    check(root_b != nullptr && root_b != root_a && root_b->parent == root_a->parent && root_b->boundary,
           "switch: the second system prompt gets its own root under the tree's root");
     (void) s.end(6);                          // 33
     CkptVertex* gb = s.tree.tip();
-    check(root_a->has_state && root_a->marked && ga->has_state, "switch: leaving path A touches nothing on it");
+    check(root_a->has_state && root_a->boundary && ga->has_state, "switch: leaving path A touches nothing on it");
     Seq r3 = cat(seq_a, tool_msg(), header());
     s.request(r3);
     check(s.attach == ga, "switch: the return to A mounts A's generation end (" + where(s.attach) + ")");
-    check(!ga->marked, "switch: the tool result does not mark the generation end it returns through");
+    check(!ga->boundary, "switch: the tool result does not make the generation end it returns through a boundary");
     (void) s.end(2);                          // 35
     check(gb->has_state && root_b->has_state && s.holds(gb, 20), "switch: B's nodes and K/V wait on their path");
     Seq r4 = cat(b, user_msg(), header());
@@ -366,13 +366,13 @@ void pruning_order() {
     check(s.tree.make_room(1, nullptr, [&](const CkptTree::PruneInfo& p) { tails.push_back(p); }),
           "pruning: one tail makes room");
     check(tails.size() == 1 && tails[0].leaf_pos == 128 && tails[0].stop_pos == 100 && tails[0].cells == 28 &&
-              tails[0].nodes == 2 && tails[0].marked == 0 && tails[0].bytes == before - s.tree.bytes(),
+              tails[0].nodes == 2 && tails[0].bytes == before - s.tree.bytes(),
           "pruning: the tail that went is reported (S2: its leaf at 128 up to the root, 28 cells, 2 nodes)");
     check(s.tree.bytes() < before, "pruning: the tail's bytes are given back (" + std::to_string(before - s.tree.bytes()) + ")");
     check(s.found(s2) == root, "pruning: S2's tail went first (idle 1700 s over 28 cells: 273214)");
     check(s.found(s1) != nullptr && s.found(s1)->pos == 113, "pruning: S1's tail stays (idle 600 s over 21 cells: 128571)");
     check(g1->has_state && g1->kv != nullptr && s.holds(g1, 100), "pruning: the running request's path is whole");
-    check(root->has_state && root->marked && root->kv != nullptr, "pruning: the fork's node keeps its state and K/V");
+    check(root->has_state && root->boundary && root->kv != nullptr, "pruning: the fork's node keeps its state and K/V");
     s.tree.set_budget(s.tree.bytes() - 1);
     check(s.tree.make_room(1, nullptr) && s.found(s1) == root && s.tree.bytes() <= s.tree.budget(),
           "pruning: S1's tail goes next");
@@ -382,8 +382,8 @@ void pruning_order() {
     check(s.dropped == 4, "pruning: the four nodes of the two tails were handed over (" + std::to_string(s.dropped) + ")");
 }
 
-// §7.3 without the cap: a marked node plays no part in the order - a tail the budget lets go may end at one, and a
-// boundary itself goes when its score is the worst on the tree.  The root, born marked, is still never a tail
+// §7.3 without the cap: being a boundary plays no part in the order - a tail the budget lets go may end at one, and a
+// boundary itself goes when its score is the worst on the tree.  The root, born a boundary, is still never a tail
 void pruning_boundaries() {
     Sim s;
     const Seq sys = run(0, 100);
@@ -392,7 +392,7 @@ void pruning_boundaries() {
     CkptVertex* root = s.capture(CkptPoint::Root, 100);
     Seq seq1 = s.end(4);                      // 112
     CkptVertex* g1 = s.tree.tip();
-    // side path S1 from the root: a reply a user message then marked, and the turn after it (used at 200 s)
+    // side path S1 from the root: a reply a user message then a boundary, and the turn after it (used at 200 s)
     s.set_clock(100);
     s.request(cat(sys, run(300, 20), header()));
     s.capture(CkptPoint::PromptEnd, 120);
@@ -400,17 +400,17 @@ void pruning_boundaries() {
     CkptVertex* ga = s.tree.tip();
     s.set_clock(200);
     s.request(cat(sa, user_msg(), header())); // the user's message: ga takes the mark
-    check(s.attach == ga && ga->marked, "boundaries: the message marks S1's reply node");
+    check(s.attach == ga && ga->boundary, "boundaries: the message makes S1's reply node a boundary");
     s.capture(CkptPoint::PromptEnd, 136);
     (void) s.end(2);                          // 142
-    // side path S2, never marked (used at 100 s): 10 tokens past the root, then a reply
+    // side path S2, never a boundary (used at 100 s): 10 tokens past the root, then a reply
     s.set_clock(100);
     Seq s2 = cat(sys, run(400, 10), header());
     s.request(s2);
     s.capture(CkptPoint::PromptEnd, 114);
     s2 = s.end(4);                            // 122
     // back to the main conversation at 400 s.  The scores: S1's tail past the mark, 10 cells idle 200 s (90000);
-    // S2's, 22 cells idle 300 s (61363); the marked node itself, 32 cells idle 200 s (28125) - the mark decides
+    // S2's, 22 cells idle 300 s (61363); the boundary node itself, 32 cells idle 200 s (28125) - the score decides
     // nothing, the idle time per cell does
     s.set_clock(400);
     s.request(cat(seq1, run(112, 2), header()));
@@ -421,25 +421,25 @@ void pruning_boundaries() {
     // first to go: S1's tail past the mark - the highest score, a mark notwithstanding
     s.tree.set_budget(s.tree.bytes() - 1);
     check(s.tree.make_room(1, nullptr) && s.node_at(ga, 142) == nullptr && ga->has_state,
-          "boundaries: S1's tail past its marked node goes first (its score is the worst)");
-    // next: S2's tail, before the marked node - idle per cell decides, not the mark
+          "boundaries: S1's tail past its boundary goes first (its score is the worst)");
+    // next: S2's tail, before the boundary - idle per cell decides
     s.tree.set_budget(s.tree.bytes() - 1);
     check(s.tree.make_room(1, nullptr) && s.found(s2) == root && ga->has_state,
-          "boundaries: S2's unmarked tail goes before S1's marked node");
-    // then the marked node itself, its subtree gone: a boundary is a tail of its own
+          "boundaries: S2's plain tail goes before S1's boundary");
+    // then the boundary itself, its subtree gone: a boundary is a tail of its own
     s.tree.set_budget(s.tree.bytes() - 1);
     check(s.tree.make_room(1, nullptr) && s.found(s_turn) == root &&
               s.found(cat(sys, run(300, 20), header())) == root,
-          "boundaries: the marked node goes by its score once its subtree has gone");
+          "boundaries: the boundary goes by its score once its subtree has gone");
     check(root->children.size() == 1 && g1->has_state && s.holds(g1, 100),
           "boundaries: the tree is the running request's path under the root");
     s.tree.set_budget(s.tree.bytes() - 1);
-    check(!s.tree.make_room(1, nullptr) && root->has_state && root->marked,
+    check(!s.tree.make_room(1, nullptr) && root->has_state && root->boundary,
           "boundaries: the root is never a tail, and nothing else goes");
     check(s.dropped == 6, "boundaries: six node states were handed over (" + std::to_string(s.dropped) + ")");
 }
 
-// §3.1's think end: a capture the tree keeps as an unmarked node that the request after the thinking block mounts
+// §3.1's think end: a capture the tree keeps as an plain node that the request after the thinking block mounts
 // and marks (a boundary kind), and the dump's point code 4
 void think_end() {
     check((int) CkptPoint::Root == 0 && (int) CkptPoint::PromptEnd == 1 && (int) CkptPoint::GenerationEnd == 2 &&
@@ -453,8 +453,8 @@ void think_end() {
     CkptVertex* p1 = s.capture(CkptPoint::PromptEnd, 14);
     s.prompt = cat(s.prompt, run(18, 4, 5000));   // the thinking block's four tokens
     CkptVertex* t = s.capture(CkptPoint::ThinkEnd, 18);
-    check(t != nullptr && t->pos == 18 && t->point == CkptPoint::ThinkEnd && t->has_state && !t->marked,
-          "think end: the capture is an unmarked node under the prompt end");
+    check(t != nullptr && t->pos == 18 && t->point == CkptPoint::ThinkEnd && t->has_state && !t->boundary,
+          "think end: the capture is an plain node under the prompt end");
     check(s.holds(t, 14) && s.holds(t, 10), "think end: the path's K/V is whole from the root");
     Seq seq1 = s.end(2);                      // 20: the content after the thinking block
     CkptVertex* g1 = s.tree.tip();
@@ -468,10 +468,10 @@ void think_end() {
     s.held.clear();                           // (not a continuation: the request is what the client sent)
     s.request(r2);
     check(s.attach == t, "think end: the request after the block mounts the think end (" + where(s.attach) + ")");
-    check(t->marked, "think end: the mount takes the mark (a boundary kind)");
+    check(t->boundary, "think end: the mount makes it a boundary");
     check(g1->has_state, "think end: the superseded generation end stays as a side branch (it is not above the mount)");
     check(!p1->has_state && p1->kv != nullptr && root->has_state,
-          "think end: the unmarked prompt end above it is cleared, the root stays");
+          "think end: the plain prompt end above it is cleared, the root stays");
     s.capture(CkptPoint::PromptEnd, 30);
     (void) s.end(3);
 
@@ -548,14 +548,14 @@ void stopped_requests() {
     (void) s.capture(CkptPoint::Root, 30);
     CkptVertex* p = s.capture(CkptPoint::PromptEnd, 32);
     CkptVertex* a = s.capture(CkptPoint::Abort, 33);   // stopped between two windows, one token past the prompt end
-    check(a != nullptr && a->pos == 33 && !a->marked && a->has_state && a->kv != nullptr,
-          "stopped: a stop where the state is exact makes an unmarked node with the K/V since the last capture");
+    check(a != nullptr && a->pos == 33 && !a->boundary && a->has_state && a->kv != nullptr,
+          "stopped: a stop where the state is exact makes an plain node with the K/V since the last capture");
     check(s.holds(a, 32) && s.holds(a, 30), "stopped: the stopped path's K/V is whole from the root");
     s.held = Seq(r.begin(), r.begin() + 33);  // the session is exactly at the stop
     s.request(r);                             // the retry: the same prompt
     check(s.attach == a, "stopped: the retry continues the session's end from the stopped node (" + where(s.attach) + ")");
-    check(!a->marked, "stopped: a stopped position never takes the mark");
-    check(!p->has_state && p->kv != nullptr, "stopped: the unmarked prompt end above it is cleared, its K/V stays");
+    check(!a->boundary, "stopped: a stopped position never becomes a boundary");
+    check(!p->has_state && p->kv != nullptr, "stopped: the plain prompt end above it is cleared, its K/V stays");
     (void) s.end(4);                          // 40
     Seq b = cat(run(0, 30), run(900, 5));     // another conversation: the session moves elsewhere
     s.request(b);
@@ -573,7 +573,7 @@ void stopped_requests() {
           "stopped on a node: the capture at the stop is no cut, the tree keeps its two nodes");
     t.held = Seq(q.begin(), q.begin() + 32);
     t.request(q);
-    check(t.attach == pe && !pe->marked && root->marked,
+    check(t.attach == pe && !pe->boundary && root->boundary,
           "stopped on a node: the retry continues the session's end from the prompt end (" + where(t.attach) + ")");
 
     // a stop inside a chunk (S7a): nothing is captured and the session holds nothing the retry can continue
@@ -650,12 +650,11 @@ void dumping() {
     };
     const Rec* root_rec = by_pos(30);
     const Rec* gen_rec = by_pos(70);
-    check(root_rec && root_rec->par == -1 && root_rec->point == 0 && (root_rec->flags & 1) && (root_rec->flags & 2) &&
+    check(root_rec && root_rec->par == -1 && root_rec->point == 0 && root_rec->flags == 1 &&
               root_rec->bytes > 0,
-          "dumping: the root's record: parent -1, point root, marked, a state, K/V bytes");
-    check(gen_rec && root_rec && gen_rec->par == root_rec->id && gen_rec->point == 2 && (gen_rec->flags & 1) &&
-              (gen_rec->flags & 2),
-          "dumping: the generation-end hangs under the root and carries the mark the arrival gave it");
+          "dumping: the root's record: parent -1, point root, a state, K/V bytes");
+    check(gen_rec && root_rec && gen_rec->par == root_rec->id && gen_rec->point == 2 && gen_rec->flags == 1,
+          "dumping: the generation-end hangs under the root and keeps the state the capture gave it");
     check(f.size() >= 10 && gen_rec && f[7] == std::to_string(gen_rec->id),
           "dumping: the tip is the generation-end vertex");
     bool idle_ok = !recs.empty();
