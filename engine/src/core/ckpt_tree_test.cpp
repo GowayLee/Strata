@@ -6,6 +6,8 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -60,6 +62,7 @@ struct Sim {
         CkptVertex* v = tree.open(parent, pos, ckpt_path_hash(parent->path_hash, prompt.data() + parent->pos,
                                                                (size_t) (pos - parent->pos)));
         if (v == nullptr) return nullptr;
+        v->point = kind;   // (the serve loop's take records it on the vertex)
         if (!v->has_state) {
             ConversationCheckpoint c;
             c.ids.assign(prompt.begin(), prompt.begin() + (std::ptrdiff_t) pos);
@@ -502,6 +505,65 @@ void clearing() {
     check(s.tree.tip() == nullptr && s.tree.stats().vertices == 0, "clearing: a vertex without its capture leaves again");
     check(s.tree.open(s.tree.root(), 0, 1) == nullptr, "clearing: no vertex at the tree root's own position");
 }
+
+// §12.6 step 3's structure dump: the shape the webui draws
+void dumping() {
+    Sim u;
+    const std::string empty = u.tree.structure_dump();
+    check(empty.rfind("structure v1 now ", 0) == 0 && empty.find(" tip -1 n 0") != std::string::npos,
+          "dumping: an empty tree dumps its header and nothing else");
+
+    Sim s;
+    s.set_clock(1000);
+    Seq q = run(0, 64);
+    s.request(q);                        // cold: the tree has nothing yet
+    CkptVertex* const root = s.capture(CkptPoint::Root, 30);
+    const Seq full = s.end(6);           // the reply's 6 tokens: the generation-end capture under the root
+    Seq q2 = cat(full, run(70, 8, 9000));
+    s.request(q2);                       // the user's next message arrives at the generation-end and marks it
+    check(root != nullptr, "dumping: the root capture is there");
+    s.set_clock(1600);
+    const std::string d = s.tree.structure_dump();
+
+    struct Rec { int64_t id, par, point, pos, flags, bytes; double idle; };
+    std::vector<Rec> recs;
+    std::vector<std::string> f;
+    {
+        std::istringstream in(d);
+        std::string w;
+        while (in >> w) f.push_back(w);
+    }
+    for (size_t i = 10; i + 6 < f.size(); i += 7)
+        recs.push_back({std::atoll(f[i].c_str()), std::atoll(f[i + 1].c_str()), std::atoll(f[i + 2].c_str()),
+                        std::atoll(f[i + 3].c_str()), std::atoll(f[i + 4].c_str()), std::atoll(f[i + 5].c_str()),
+                        std::atof(f[i + 6].c_str())});
+    const size_t n = f.size() >= 10 ? (size_t) std::atoll(f[9].c_str()) : 0;
+    check(f.size() >= 10 && f[0] == "structure" && f[1] == "v1" && f[2] == "now" && f[4] == "rate" && f[6] == "tip" &&
+              f[8] == "n",
+          "dumping: the header's fields are in order");
+    check(f.size() == 10 + 7 * n && n == s.tree.stats().vertices,
+          "dumping: one record of 7 numbers per vertex (" + std::to_string(f.size()) + " fields, " + std::to_string(n) +
+          " vertices)");
+    auto by_pos = [&](int64_t p) -> const Rec* {
+        for (const Rec& r : recs)
+            if (r.pos == p) return &r;
+        return nullptr;
+    };
+    const Rec* root_rec = by_pos(30);
+    const Rec* gen_rec = by_pos(70);
+    check(root_rec && root_rec->par == -1 && root_rec->point == 0 && (root_rec->flags & 1) && (root_rec->flags & 2) &&
+              root_rec->bytes > 0,
+          "dumping: the root's record: parent -1, point root, marked, a state, K/V bytes");
+    check(gen_rec && root_rec && gen_rec->par == root_rec->id && gen_rec->point == 2 && (gen_rec->flags & 1) &&
+              (gen_rec->flags & 2),
+          "dumping: the generation-end hangs under the root and carries the mark the arrival gave it");
+    check(f.size() >= 10 && gen_rec && f[7] == std::to_string(gen_rec->id),
+          "dumping: the tip is the generation-end vertex");
+    bool idle_ok = !recs.empty();
+    for (const Rec& r : recs)
+        idle_ok = idle_ok && r.idle >= 599.0 && r.idle <= 601.0;
+    check(idle_ok, "dumping: idle counts from the tree's clock (600 s since the last touch)");
+}
 }  // namespace
 
 int main() {
@@ -516,6 +578,7 @@ int main() {
     hashes();
     clearing();
     stopped_requests();
+    dumping();
     std::printf("ckpt_tree_test: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

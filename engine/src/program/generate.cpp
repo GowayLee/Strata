@@ -15426,6 +15426,13 @@ int main(int argc, char** argv) {
             return strata::core::conversation_memory_admit(mem ? std::optional<uint64_t>(mem->available) : std::nullopt,
                                                            need, (uint64_t) o.conversation_cache_min_free_mib << 20);
         };
+        // The tree's shape for the webui (§12.6 step 3): one `structure` line after the tree changed — a capture (its
+        // skips too: pruning may have gone), a request's arrival, a flush. bin/qwen4_tree_metrics.py keeps the latest
+        // as /metrics' conversation_cache.tree.structure.
+        auto ckpt_tree_dump = [&] {
+            if (!ckpt_tree_on) return;
+            std::fprintf(stderr, "strata serve: ckpt tree: %s\n", ckpt_tree.structure_dump().c_str());
+        };
         // A capture at `pos` of the tokens [0, pos) of `toks` (their pictures `imgs`): the running state after them
         // and the branch since the tip.  `state`: a running state already on the host to take (a session file's);
         // without, it is copied out of the session, which is at `pos` (the caller synchronized the device).  The
@@ -15442,6 +15449,7 @@ int main(int argc, char** argv) {
             CkptVertex* const was_tip = ckpt_tree.tip();
             CkptVertex* v = ckpt_tree_open(parent, pos, hash);
             if (v == nullptr) return nullptr;
+            v->point = kind;
             ckpt_tree.set_tip(v);   // (the request's path from here on: nothing is pruned through it)
             const bool want_state = !v->has_state, want_kv = v->kv == nullptr;
             const bool fresh = want_state && want_kv;   // (made here: it leaves again when its capture does not go whole)
@@ -15452,6 +15460,7 @@ int main(int argc, char** argv) {
                 ckpt_pool.give(std::move(c));   // (a checkpoint taken from the pool and not used; else nothing)
                 if (fresh) ckpt_tree.close(v);
                 else ckpt_tree.set_tip(was_tip);
+                ckpt_tree_dump();   // (a skip can follow pruning: the shape changed even though the capture did not)
                 return nullptr;
             };
             // room first, inside the budget and above the RAM floor: the state's vectors (with its tokens) and the branch's pages
@@ -15519,6 +15528,7 @@ int main(int argc, char** argv) {
                          point_name[(size_t) kind], (long long) pos, want_kv ? "K/V of the branch" : "no new K/V",
                          want_state ? ", the state" : "", (want_state || want_kv) ? "" : " (it was there)",
                          since(t0), sync_ms, state_ms, kv_ms, st.vertices, st.nodes, st.marked, (long long) (st.bytes >> 20));
+            ckpt_tree_dump();
             return v;
         };
         // STRATA_SPLIT_MTP_BATCH=1 (default off): the layer split's drafter is on the last stage, so E-9 (Prefill::draft_kv)
@@ -19599,6 +19609,7 @@ int main(int argc, char** argv) {
                         std::fprintf(stderr, "strata serve: after non-finite logits (#879): the restored session "
                                              "replaces the live one; dropped %zu parked conversation%s\n", n_parked,
                                      n_parked == 1 ? "" : "s");
+                        ckpt_tree_dump();   // (the tree went with the poisoned session: the empty shape now)
                     }
                     if (ckpt_tree_on) {
                         // the file's checkpoints are a chain's, not the tree's: they go.  The restored conversation
@@ -20220,6 +20231,7 @@ int main(int argc, char** argv) {
                 for (const int64_t pos : capped)
                     std::fprintf(stderr, "strata serve: ckpt tree: the path keeps at most %zu marked nodes: the mark at %lld goes "
                                          "(the oldest but the request's own)\n", ckpt_tree_marked_cap_env(), (long long) pos);
+                ckpt_tree_dump();
             }
 #ifdef STRATA_WITH_LOOP
             if (!ckpt_tree_on && o.prompt_cache > 0 && want_cvec == cvec_cached && want_loop_key == loop_key_cached) {

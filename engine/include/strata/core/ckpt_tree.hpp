@@ -23,7 +23,11 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <iomanip>
 #include <memory>
+#include <sstream>
+#include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -51,6 +55,7 @@ struct CkptVertex {
     CkptVertex* parent = nullptr;  ///< null for the tree's own root (pos 0: no state, no K/V)
     std::vector<std::unique_ptr<CkptVertex>> children;
     uint64_t path_hash = 0;        ///< of tokens [0, pos)
+    CkptPoint point = CkptPoint::PromptEnd;   ///< the capture that last gave this vertex its state (§12.6's dump reads it)
     bool marked = false;           ///< a non-tool continuation attached here; a node only
     std::chrono::steady_clock::time_point marked_at{};   ///< when it was marked last (§7.3's "oldest")
     bool has_state = false;
@@ -114,6 +119,12 @@ public:
         int64_t bytes = 0;
     };
     Stats stats() const;
+
+    /// One log line's body for the webui (§12.6 step 3): `structure v1 now <epoch> rate <r> tip <id> n <k>` followed
+    /// by k records `id par point pos flags bytes idle` — every vertex but the tree's own root, in DFS pre-order, with
+    /// its parent's id (-1: the tree's own root), its capture point, its position, its flags (bit 0 marked, bit 1 has
+    /// state), its K/V's bytes, and how long the path through it has been idle. The epoch anchors `now` to wall time.
+    std::string structure_dump() const;
 
     /// The child of `parent` at `pos` whose tokens hash to `path_hash` and that was read with the same steering (the
     /// control vector, the loop mode: they change every cell), made when it is not there (no state, no K/V,
@@ -336,6 +347,29 @@ inline CkptTree::Stats CkptTree::stats() const {
     }
     for (const CkptVertex* v : verts_) s.bytes += v->kv ? (int64_t) v->kv->bytes() : 0;
     return s;
+}
+
+inline std::string CkptTree::structure_dump() const {
+    std::vector<const CkptVertex*> order;   // DFS pre-order: a vertex before its children, so a parent's id comes first
+    std::unordered_map<const CkptVertex*, int64_t> id_of;
+    std::function<void(const CkptVertex*)> visit = [&](const CkptVertex* v) {
+        id_of[v] = (int64_t) order.size();
+        order.push_back(v);
+        for (const auto& c : v->children) visit(c.get());
+    };
+    for (const auto& c : root_->children) visit(c.get());
+    const double epoch = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+    std::ostringstream s;
+    s << "structure v1 now " << std::fixed << std::setprecision(3) << epoch << " rate " << read_rate_
+      << " tip " << (tip_ != nullptr && id_of.count(tip_) ? id_of[tip_] : -1) << " n " << order.size();
+    s << std::setprecision(1);
+    const Time t = now();
+    for (const CkptVertex* v : order) {
+        s << " " << id_of[v] << " " << (v->parent != root_.get() ? id_of[v->parent] : -1) << " " << (int) v->point
+          << " " << v->pos << " " << ((v->marked ? 1 : 0) | (v->has_state ? 2 : 0)) << " "
+          << (v->kv ? (int64_t) v->kv->bytes() : 0) << " " << std::chrono::duration<double>(t - v->used).count();
+    }
+    return s.str();
 }
 
 inline bool CkptTree::make_room(uint64_t need, const std::function<bool(uint64_t)>& admit,
