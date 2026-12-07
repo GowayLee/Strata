@@ -2,15 +2,17 @@
 //
 // The conversations an engine has read, kept in host RAM as one tree.  A VERTEX sits at a token position and holds
 // the K/V of the cells since its parent (a branch) and, until it is cleared, the running state at that position (a
-// NODE).  The engine captures at four kinds of point - the end of the system prompt, four tokens before the end of
-// each prompt, the end of each generation, and where a request was stopped - and each capture is one vertex under the
-// request's last one.
+// NODE).  The engine captures at five kinds of point - the end of the system prompt, four tokens before the end of
+// each prompt, the end of a thinking block, the end of each generation, and where a request was stopped - and each
+// capture is one vertex under the request's last one.
 //
-// Every node carries one mark, and the mark changes only when a request arrives (§4): the unmarked nodes above the
-// node the request attaches to are cleared (their state goes, the vertex and its K/V stay, so every path from the root
-// stays K/V-complete), and the node of attachment is marked when the request goes on from it with something that is
-// not a tool result - a user's next message, in an agent loop.  A tool-result turn leaves its node unmarked, and the
-// request after that clears it: the nodes on an active path are the user messages plus at most three others.
+// A node's mark is a BOUNDARY mark (§2, §4): it says a user's message mounts here, and only three kinds of node can
+// carry one - the root (born marked), a generation end and a think end (marked by the next request's verdict).  The
+// unmarked nodes above the node the request attaches to are cleared when it arrives (their state goes, the vertex and
+// its K/V stay, so every path from the root stays K/V-complete).  A prompt end or a stopped position never carries a
+// mark: each lives for one request past its own, which is what discarding a generation and resuming after a stop
+// need (§9).  There is no count cap and no mark time: the budget is the only bound, and pruning scores boundaries
+// like anything else - they are stops on the way up, not exemptions (§7).
 //
 // When the bytes go past the budget, paths lose their tails, the one first whose "idle time / rebuild cost" is
 // largest (§7); the path the running request is on is never cut.  CPU only: the copies to and from the device are the
@@ -47,8 +49,36 @@ struct ConversationKvRange {
     }
 };
 
-/// Where a capture was taken (§3.1).
-enum class CkptPoint { Root, PromptEnd, GenerationEnd, Abort };
+/// Where a capture was taken (§3.1).  The numeric order is the structure dump's point code (§12.6) and must not
+/// change: ThinkEnd appends as 4.
+enum class CkptPoint { Root, PromptEnd, GenerationEnd, Abort, ThinkEnd };
+
+/// True when the request's LAST turn is a tool result (§4): the role token after the second-to-last turn token
+/// (`turn_token`) is one of `roles`.  The last turn token belongs to the generation header (`<|im_start|>assistant\n
+/// <think>` sits four tokens from the end, five when the header closes the thinking itself), so the one before it
+/// opens the last content turn; fewer than two turn tokens, or none at all, counts as a user message.  Special
+/// tokens cannot appear in message text (the template's encoder runs allow_special=false), so a turn token is a turn
+/// boundary exactly, and the verdict does not depend on where the request mounts.  `n` is the prompt's length.
+inline bool ckpt_tree_last_turn_tool(const int32_t* ids, size_t n, int64_t turn_token,
+                                     const std::vector<int64_t>& roles) {
+    if (ids == nullptr || n == 0 || turn_token < 0 || roles.empty()) return false;
+    const int64_t m = (int64_t) n;
+    int64_t last = -1;
+    for (int64_t i = m - 1; i >= 0; --i)
+        if ((int64_t) ids[(size_t) i] == turn_token) { last = i; break; }
+    if (last < 0) return false;
+    if (last == m - 4 || last == m - 5) {   // the generation header's: the content turn is the one before it
+        int64_t prev = -1;
+        for (int64_t i = last - 1; i >= 0; --i)
+            if ((int64_t) ids[(size_t) i] == turn_token) { prev = i; break; }
+        if (prev < 0) return false;   // no content turn at all: a bare prompt counts as a user message
+        last = prev;
+    }
+    if (last + 1 >= m) return false;
+    const int64_t role = (int64_t) ids[(size_t) (last + 1)];
+    for (int64_t r : roles) if (r == role) return true;
+    return false;
+}
 
 struct CkptVertex {
     int64_t pos = 0;               ///< tokens [0, pos) lead here
@@ -56,8 +86,7 @@ struct CkptVertex {
     std::vector<std::unique_ptr<CkptVertex>> children;
     uint64_t path_hash = 0;        ///< of tokens [0, pos)
     CkptPoint point = CkptPoint::PromptEnd;   ///< the capture that last gave this vertex its state (§12.6's dump reads it)
-    bool marked = false;           ///< a non-tool continuation attached here; a node only
-    std::chrono::steady_clock::time_point marked_at{};   ///< when it was marked last (§7.3's "oldest")
+    bool marked = false;           ///< a boundary: a user's message mounts here (§2: root, generation end, think end only)
     bool has_state = false;
     bool cvec = true;              ///< the control vector the state and the K/V were read with
     uint64_t loop_key = 0;         ///< the loop mode they were read with
@@ -94,12 +123,6 @@ public:
     int64_t budget() const { return budget_; }
     void set_budget(int64_t bytes) { budget_ = std::max<int64_t>(bytes, 0); }
     void set_drop(Drop drop) { drop_ = std::move(drop); }
-    /// The token that opens a tool result in what a request appends (248066, <tool_response> in the Qwen4
-    /// tokenizer).  It is the tokenizer's, not the tree's: below 0 the tool result is not known and every
-    /// continuation marks its node.  The Qwen4 template the service uses does not emit it - it writes a tool
-    /// result as a turn of the `tool` role, which the caller recognises beside it (§4)
-    void set_tool_response(int64_t id) { tool_response_ = id; }
-    void set_marked_cap(size_t n) { marked_cap_ = n; }
     /// The prompt read's rate, for a pruned tail's rebuild cost
     void set_read_rate(double tokens_per_s) { read_rate_ = tokens_per_s > 0.0 ? tokens_per_s : 1.0; }
     /// Tests only: the tree's clock
@@ -155,7 +178,6 @@ public:
     void mark(CkptVertex* v) {
         if (v == nullptr || !v->has_state || v->marked) return;
         v->marked = true;
-        v->marked_at = now();
     }
 
     /// The deepest node whose tokens start `ids` and whose pictures are the request's, read with the same control
@@ -164,16 +186,11 @@ public:
     CkptVertex* find(const int32_t* ids, size_t n, const std::vector<ConversationImageKey>& imgs, int64_t limit,
                      bool cvec, uint64_t loop_key) const;
 
-    /// True when ids[a, b) holds the tool-result token `set_tool_response` was given: that one token anywhere in
-    /// the segment.  It says nothing about a turn of the `tool` role; the caller checks that beside it
-    bool has_tool_response(const int32_t* ids, int64_t a, int64_t b) const;
-
     /// §4, a request arrives at `n` (nullptr: there is no node at its attach position): the unmarked nodes above it
-    /// are cleared, and it is marked when the request goes on from it with no tool result.  The tree does not read
-    /// the tokens: `tool_response` is the caller's verdict on what the request appends.  A marked node that the
-    /// path's cap lets go of (§7.3) is none of them: `on_cap` hears of each one, at its position
-    void on_request(CkptVertex* n, bool continues_after, bool tool_response,
-                    const std::function<void(int64_t)>& on_cap = nullptr);
+    /// are cleared, and it takes the boundary mark when the request goes on from it, its last turn is a user message
+    /// (`tool_turn` is the caller's verdict, ckpt_tree_last_turn_tool), and it is a generation end or a think end.
+    /// The tree does not read the tokens.
+    void on_request(CkptVertex* n, bool continues_after, bool tool_turn);
 
     /// `n` and its ancestors, `n` first, up to (not including) the tree's root
     static void ancestors(CkptVertex* n, std::vector<CkptVertex*>& out);
@@ -203,8 +220,6 @@ private:
         const Time t = now();
         for (CkptVertex* a = v; a != nullptr; a = a->parent) a->used = t;
     }
-    /// No path holds more than `marked_cap_` marked nodes: the oldest one but `n` itself goes, and `on_cap` hears of it
-    void cap_marked(CkptVertex* n, const std::function<void(int64_t)>& on_cap);
     /// One tail by §7's order; false: no tail may go
     bool prune_one(const std::function<void(const PruneInfo&)>* on_prune);
     /// The vertices from `leaf` up to (not including) `stop` go; what they held, in bytes
@@ -217,8 +232,6 @@ private:
     CkptVertex* tip_ = nullptr;
     int64_t budget_ = 0;
     int64_t used_ = 0;
-    int64_t tool_response_ = -1;
-    size_t marked_cap_ = 32;
     double read_rate_ = 4500.0;
     Drop drop_;
     Time now_{};
@@ -292,39 +305,14 @@ inline bool CkptTree::images_below_equal(const std::vector<ConversationImageKey>
     return k == node.size();
 }
 
-inline bool CkptTree::has_tool_response(const int32_t* ids, int64_t a, int64_t b) const {
-    if (tool_response_ < 0 || ids == nullptr) return false;
-    for (int64_t i = std::max<int64_t>(a, 0); i < b; ++i)
-        if ((int64_t) ids[i] == tool_response_) return true;
-    return false;
-}
-
-inline void CkptTree::on_request(CkptVertex* n, bool continues_after, bool tool_response,
-                                 const std::function<void(int64_t)>& on_cap) {
+inline void CkptTree::on_request(CkptVertex* n, bool continues_after, bool tool_turn) {
     if (n == nullptr || n->parent == nullptr) return;
     for (CkptVertex* a = n->parent; a != nullptr && a->parent != nullptr; a = a->parent)
         if (!a->marked) clear(a);
-    if (continues_after && !tool_response) n->marked = true;
-    if (n->marked) {   // used as a branch point now: its mark counts from here
-        n->marked_at = now();
-        cap_marked(n, on_cap);
-    }
+    if (continues_after && !tool_turn &&
+        (n->point == CkptPoint::GenerationEnd || n->point == CkptPoint::ThinkEnd))
+        n->marked = true;
     touch(n);
-}
-
-inline void CkptTree::cap_marked(CkptVertex* n, const std::function<void(int64_t)>& on_cap) {
-    size_t count = 0;
-    for (CkptVertex* a = n; a != nullptr && a->parent != nullptr; a = a->parent) count += a->marked ? 1 : 0;
-    // the path's first node (a system prompt's root) is never the one to go: every new chat of that client mounts it
-    while (count > marked_cap_) {
-        CkptVertex* oldest = nullptr;
-        for (CkptVertex* a = n; a != nullptr && a->parent->parent != nullptr; a = a->parent)
-            if (a->marked && a != n && (oldest == nullptr || a->marked_at < oldest->marked_at)) oldest = a;
-        if (oldest == nullptr) break;
-        clear(oldest);
-        if (on_cap) on_cap(oldest->pos);
-        --count;
-    }
 }
 
 inline void CkptTree::ancestors(CkptVertex* n, std::vector<CkptVertex*>& out) {
@@ -375,8 +363,7 @@ inline std::string CkptTree::structure_dump() const {
 inline bool CkptTree::make_room(uint64_t need, const std::function<bool(uint64_t)>& admit,
                                 const std::function<void(const PruneInfo&)>& on_prune) {
     for (;;) {
-        if ((int64_t) need >= 0 && need <= (uint64_t) (budget_ - std::min<int64_t>(used_, budget_)) &&
-            (!admit || admit(need)))
+        if (need <= (uint64_t) (budget_ - std::min<int64_t>(used_, budget_)) && (!admit || admit(need)))
             return true;
         if (!prune_one(&on_prune)) return false;
         if (admit) release_free_heap();   // what went is back with the system before the RAM is read again
@@ -390,30 +377,29 @@ inline bool CkptTree::prune_one(const std::function<void(const PruneInfo&)>* on_
     const auto on_live_path = [&](const CkptVertex* a) {
         return std::find(live_path.begin(), live_path.end(), a) != live_path.end();
     };
-    struct Cand { CkptVertex *leaf, *stop; int64_t cells; double score; int tier; Time newest; };
+    struct Cand { CkptVertex *leaf, *stop; int64_t cells; double score; Time newest; };
     Cand best{};
     bool have = false;
     const Time t = now();
     for (CkptVertex* leaf : verts_) {
         if (!leaf->children.empty() || leaf->parent == nullptr) continue;
-        Cand c{leaf, nullptr, 0, 0.0, 0, leaf->used};
+        Cand c{leaf, nullptr, 0, 0.0, leaf->used};
         Time newest = leaf->used;
         // the tail is the leaf and the unmarked pass-through vertices above it: it stops below the first fork, the
-        // first marked node, or the running request's path (a marked leaf is a tail of one, §7.3)
+        // first boundary, or the running request's path (a boundary's own segment is a tail of one once its subtree
+        // has gone, §7.3)
         for (CkptVertex* a = leaf; a != nullptr && a->parent != nullptr; a = a->parent) {
             if (a != leaf && (a->children.size() >= 2 || a->marked)) break;
             if (on_live_path(a)) { c.stop = nullptr; break; }
             c.cells += a->pos - a->parent->pos;
-            c.tier += a->marked ? 1 : 0;
             newest = std::max(newest, a->used);
             c.stop = a->parent;
         }
         if (c.stop == nullptr || c.cells <= 0) continue;
         const double idle = std::chrono::duration<double>(t - newest).count();
         c.score = idle / ((double) c.cells / read_rate_);
-        // an unmarked tail first; among those the largest idle time per second of re-reading, then the longer one
-        if (!have || c.tier < best.tier || (c.tier == best.tier &&
-                (c.score > best.score || (c.score == best.score && c.cells > best.cells)))) {
+        // the largest idle time per second of re-reading, then the longer one; a mark plays no part (§7.3)
+        if (!have || c.score > best.score || (c.score == best.score && c.cells > best.cells)) {
             best = c;
             best.newest = newest;
             have = true;
