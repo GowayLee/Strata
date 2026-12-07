@@ -575,11 +575,18 @@ std::vector<int64_t> ckpt_tree_token_list_env(const char* name, const std::vecto
     return out;
 }
 // STRATA_CKPT_TREE_TOOL_ROLES: the role tokens of a tool-result turn (13766, `tool`: the Qwen4 template in use
-// writes one as <|im_start|>tool\n...\n<|im_end|>).  Such a turn in what a request appends means the same as a
+// writes one as <|im_start|>tool\n...\n<|im_end|>).  Such a turn in the request's last round means the same as a
 // <tool_response>.  Both ids belong to the tokenizer: a model with another vocabulary needs them set here, or its
 // tool results are taken for continuations, and their nodes stay plain.
 std::vector<int64_t> ckpt_tree_tool_roles_env() {
     static const std::vector<int64_t> roles = [] { return ckpt_tree_token_list_env("STRATA_CKPT_TREE_TOOL_ROLES", {13766}); }();   // tool
+    return roles;
+}
+// STRATA_CKPT_TREE_USER_ROLES: the role tokens of a user's turn (846, `user`).  The round a request ends with is
+// the tool turns and the user turns back to a turn of another role, and a tool turn in it makes the round a tool
+// result's: a client that writes its reminders into the history as user turns after the tool results is read right.
+std::vector<int64_t> ckpt_tree_user_roles_env() {
+    static const std::vector<int64_t> roles = [] { return ckpt_tree_token_list_env("STRATA_CKPT_TREE_USER_ROLES", {846}); }();   // user
     return roles;
 }
 // STRATA_CKPT_TREE_T_STRIDE: tokens between the think ring's saves (§3.1).  The ring copies the running state out
@@ -14525,17 +14532,20 @@ int main(int argc, char** argv) {
         ckpt_pool.configure(ckpt_pool_env() || slot_ckpt_move_env() || ckpt_default_on, ckpt_pool_cap_env());
         if (ckpt_tree_on) {   // the state of a node the tree lets go of is a dropped checkpoint's: its vectors are the pool's
             ckpt_tree.set_drop([&ckpt_pool](strata::core::ConversationCheckpoint&& c) { ckpt_pool.give(std::move(c)); });
-            std::string tool_roles;
+            std::string tool_roles, user_roles;
             for (const int64_t r : ckpt_tree_tool_roles_env())
                 tool_roles += tool_roles.empty() ? std::to_string(r) : "," + std::to_string(r);
+            for (const int64_t r : ckpt_tree_user_roles_env())
+                user_roles += user_roles.empty() ? std::to_string(r) : "," + std::to_string(r);
             std::fprintf(stderr, "strata serve: conversation cache: the checkpoint tree (STRATA_CKPT_TREE=1): %lld MiB of host RAM; "
-                                 "a tool result is a turn of role %s (the tokenizer's id%s, STRATA_CKPT_TREE_TOOL_ROLES); "
+                                 "a tool result is a round of tool or user turns with a tool turn in it (the tokenizer's ids %s, "
+                                 "STRATA_CKPT_TREE_TOOL_ROLES, and %s, STRATA_CKPT_TREE_USER_ROLES); "
                                  "the think end is tracked while the reply runs inside a thinking block that opens with token %lld "
                                  "and closes with %lld (STRATA_CKPT_TREE_THINK_START / STRATA_CKPT_TREE_THINK_END): a snapshot every "
                                  "%lld thinking tokens from the %lldth (stride/min, STRATA_CKPT_TREE_T_STRIDE / STRATA_CKPT_TREE_T_MIN), "
                                  "%lld slots (STRATA_CKPT_TREE_T_DEPTH); "
                                  "the chain of checkpoints and the parked conversations are off\n",
-                         (long long) o.conversation_cache_mib, tool_roles.c_str(), tool_roles.find(',') != std::string::npos ? "s" : "",
+                         (long long) o.conversation_cache_mib, tool_roles.c_str(), user_roles.c_str(),
                          (long long) ckpt_tree_think_start_env(), (long long) ckpt_tree_think_end_env(),
                          (long long) ckpt_tree_t_stride_env(), (long long) ckpt_tree_t_min_env(),
                          (long long) ckpt_tree_t_depth_env());
@@ -20234,13 +20244,13 @@ int main(int argc, char** argv) {
                 // did not come back through: a reply's generation end when the request mounts its think end; never
                 // under a root capture); and that one becomes a boundary when the request goes on from it with
                 // something that is not a tool result.
-                // The appended segment is a tool result when the turn it opens - the request's last turn token, the
-                // generation header's own excepted - has a tool role; both pieces of the verdict are the tokenizer's
-                // ids, printed at the startup line above
+                // The request ends with a tool result when its last round has a tool turn in it: the tool turns and
+                // the user turns back to a turn of another role, the generation header's own excepted.  Both role
+                // lists are the tokenizer's ids, printed at the startup line above
                 const size_t nodes_before = ckpt_tree.stats().nodes;
                 const bool tree_tool_turn = tree_node != nullptr &&
-                    strata::core::ckpt_tree_last_turn_tool(tree_ids.data(), (size_t) n, o.turn_token,
-                                                           ckpt_tree_tool_roles_env());
+                    strata::core::ckpt_tree_last_round_tool(tree_ids.data(), (size_t) n, o.turn_token,
+                                                            ckpt_tree_tool_roles_env(), ckpt_tree_user_roles_env());
                 ckpt_tree.on_request(tree_node, tree_node != nullptr && n > tree_node->pos, tree_tool_turn);
                 ckpt_tree.set_tip(from_live ? tree_res : tree_node);
                 const strata::core::CkptTree::Stats st = ckpt_tree.stats();

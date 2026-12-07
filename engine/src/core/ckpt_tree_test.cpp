@@ -24,13 +24,14 @@ void check(bool ok, const std::string& what) {
 
 // The template the tests imitate (§4): a turn opens with the turn token and the role token after it; a request's
 // prompt ends with the generation header, whose turn token sits four tokens from the end (five when the header's
-// assistant word is two tokens), and the verdict looks past it to the turn before
+// assistant word is two tokens), and the verdict looks past it to the turns before
 constexpr int32_t kTurn = 248045;      // <|im_start|>
 constexpr int32_t kToolRole = 13766;   // tool
-constexpr int32_t kUserRole = 8678;    // user
+constexpr int32_t kUserRole = 8678;    // user (this test's own id, as is the assistant's: only their being distinct matters)
 constexpr int32_t kAsstRole = 6789;    // assistant
 constexpr int32_t kThink = 248068;     // <think>
 const std::vector<int64_t> kRoles{kToolRole};
+const std::vector<int64_t> kUserRoles{kUserRole};
 
 using Seq = std::vector<int32_t>;
 
@@ -55,11 +56,12 @@ Seq header5() { return {kTurn, kAsstRole, 90, 91, kThink}; }
 // a message's turn: its token, its role, two body tokens
 Seq user_msg() { return {kTurn, kUserRole, 70, 71}; }
 Seq tool_msg() { return {kTurn, kToolRole, 80, 81}; }
+Seq asst_msg() { return {kTurn, kAsstRole, 60, 61}; }
 // a message with a longer body, so its turn token is not in the header's exemption window
 Seq user_long() { return {kTurn, kUserRole, 70, 71, 72, 73}; }
-Seq tool_long() { return {kTurn, kToolRole, 80, 81, 82, 83}; }
+Seq tool_long() { return {kTurn, kToolRole, 80, 81, 82, 83}; };
 
-bool tool_verdict(const Seq& t) { return ckpt_tree_last_turn_tool(t.data(), t.size(), kTurn, kRoles); }
+bool tool_verdict(const Seq& t) { return ckpt_tree_last_round_tool(t.data(), t.size(), kTurn, kRoles, kUserRoles); }
 
 std::string where(const CkptVertex* v) { return v == nullptr ? std::string("none") : std::to_string(v->pos); }
 std::string list(const std::vector<int64_t>& v) {
@@ -106,7 +108,7 @@ struct Sim {
         return v;
     }
     /// A request arrives with `tokens` (§5 step 1, §4): the node it mounts through, as the serve loop finds it, and
-    /// the verdict ckpt_tree_last_turn_tool gives the appended segment
+    /// the verdict ckpt_tree_last_round_tool gives the appended segment
     void request(const Seq& tokens) {
         prompt = tokens;
         const int64_t n = (int64_t) tokens.size();
@@ -163,16 +165,16 @@ struct Sim {
     }
 };
 
-// §4's verdict, ckpt_tree_last_turn_tool, on its own
-void last_turn_tool() {
-    check(!ckpt_tree_last_turn_tool(nullptr, 4, kTurn, kRoles), "verdict: no tokens, no verdict");
+// §4's verdict, ckpt_tree_last_round_tool, on its own
+void last_round_tool() {
+    check(!ckpt_tree_last_round_tool(nullptr, 4, kTurn, kRoles, kUserRoles), "verdict: no tokens, no verdict");
     check(!tool_verdict(run(0, 10)), "verdict: a prompt of plain tokens is a user message");
-    check(!ckpt_tree_last_turn_tool(run(0, 10).data(), 10, -1, kRoles), "verdict: no turn token known, a user message");
+    check(!ckpt_tree_last_round_tool(run(0, 10).data(), 10, -1, kRoles, kUserRoles), "verdict: no turn token known, a user message");
     check(!tool_verdict(run(0, 8)), "verdict: no turn token at all is a user message");
 
-    // the header's turn token sits at m-4; the verdict looks past it to the turn before
+    // the header's turn token sits at m-4; the verdict looks past it to the turns before
     check(!tool_verdict(cat(run(0, 8), user_msg(), header())),
-          "verdict: a user message behind the header stays a user message");
+          "verdict: a user message behind the header is not a tool result");
     check(tool_verdict(cat(run(0, 8), tool_msg(), header())),
           "verdict: a tool result behind the header is one");
     check(tool_verdict(cat(run(0, 8), tool_msg(), header5())),
@@ -189,13 +191,36 @@ void last_turn_tool() {
     check(!tool_verdict(cat(run(0, 8), tool_msg())),
           "verdict: a four-token tail sits in the exemption window (m-4) and reads as a first message");
 
-    // the role list decides
-    Seq t = cat(run(0, 8), tool_msg(), header());
-    check(!ckpt_tree_last_turn_tool(t.data(), t.size(), kTurn, {}), "verdict: no roles known, no tool turn");
-    check(!ckpt_tree_last_turn_tool(t.data(), t.size(), kTurn, {kUserRole}), "verdict: another role list does not match");
-    // a user message whose body itself holds the turn token twice: the LAST one is the turn's
-    Seq weird = cat(run(0, 8), Seq{kTurn, kToolRole, 80, 81}, user_msg(), header());
-    check(!tool_verdict(weird), "verdict: the last turn token wins, an earlier tool turn does not");
+    // the round: the tool turns and the user turns back to a turn of another role, a tool turn among them makes it
+    // a tool result's.  A client's reminder, written into the history as a user turn after the tool results, stays
+    // in the round (what the clients in use do after every batch of tool results)
+    const Seq sys = run(0, 8);
+    check(tool_verdict(cat(sys, tool_msg(), user_msg(), header())),
+          "verdict: a user turn after the tool results is still a tool round");
+    check(tool_verdict(cat(sys, tool_msg(), tool_msg(), user_msg(), user_msg(), header())),
+          "verdict: two batches and two reminders, the same");
+    check(tool_verdict(cat(sys, tool_msg(), user_msg(), tool_msg(), header())),
+          "verdict: a tool turn after a user turn keeps the round going");
+    check(tool_verdict(cat(sys, user_msg(), tool_msg(), header())),
+          "verdict: a user turn before the tool turns is in the round");
+    check(tool_verdict(cat(sys, tool_msg(), tool_msg(), header())), "verdict: two tool turns, one round");
+    check(!tool_verdict(cat(sys, tool_msg(), asst_msg(), header())),
+          "verdict: an assistant turn ends the round before it");
+    check(!tool_verdict(cat(sys, tool_msg(), asst_msg(), user_msg(), header())),
+          "verdict: what follows the assistant turn is the user's own");
+    check(!tool_verdict(cat(sys, asst_msg(), user_msg(), header())),
+          "verdict: a reminder after a plain reply is a user message");
+
+    // the role lists decide
+    const Seq t = cat(sys, tool_msg(), header());
+    const Seq tr = cat(sys, tool_msg(), user_msg(), header());
+    check(!ckpt_tree_last_round_tool(t.data(), t.size(), kTurn, {}, kUserRoles), "verdict: no tool roles known, no tool round");
+    check(!ckpt_tree_last_round_tool(t.data(), t.size(), kTurn, {kUserRole}, kUserRoles),
+          "verdict: another tool role list does not match");
+    check(!ckpt_tree_last_round_tool(tr.data(), tr.size(), kTurn, kRoles, {}),
+          "verdict: without the user roles the reminder ends the round");
+    check(ckpt_tree_last_round_tool(tr.data(), tr.size(), kTurn, kRoles, {kUserRole}),
+          "verdict: the user role list lets the round through the reminder");
 }
 
 // Figure 1 and the agent loop: tool turns leave their node plain, a user message's node makes one
@@ -317,6 +342,42 @@ void agent_loop_by_the_think_end() {
           "think loop: the final round's prompt end and the generation end it passed over are cleared");
     check(s.tree.stats().nodes == 2,
           "think loop: two nodes are left, the root and the boundary (" + std::to_string(s.tree.stats().nodes) + ")");
+}
+
+// The agent loop as the clients in use write it: every batch of tool results is followed by the client's own
+// reminder, a user turn.  The round is a tool result's all the same (§4's round of tool and user turns): the reply's
+// end is never made a boundary by it, and the loop leaves the root and the user mounts, none of its rounds kept
+void agent_loop_with_reminders() {
+    Sim s;
+    Seq r1 = cat(run(0, 10), user_msg(), header());   // 18: the first message
+    s.request(r1);
+    CkptVertex* root = s.capture(CkptPoint::Root, 10);
+    s.capture(CkptPoint::PromptEnd, 14);
+    Seq reply = s.end(6);                             // 24
+    CkptVertex* g = s.tree.tip();
+    check(root != nullptr && g != nullptr && !g->boundary, "reminder loop: the first reply's end is plain");
+
+    for (int round = 2; round <= 4; ++round) {
+        // a batch of two results, the client's reminder after it, the header
+        const Seq r = cat(reply, tool_msg(), tool_msg(), user_msg(), header());
+        s.request(r);
+        const std::string tag = "reminder loop, round " + std::to_string(round) + ": ";
+        check(s.attach == g && !g->boundary, tag + "the tool results mount the reply's end and make no boundary of it (" + where(s.attach) + ")");
+        const std::string kept = list(s.nodes_of(g));
+        check(kept == "10 " + std::to_string(g->pos), tag + "the round before's nodes are cleared (" + kept + ")");
+        s.capture(CkptPoint::PromptEnd, (int64_t) r.size() - 4);
+        reply = s.end(4);
+        g = s.tree.tip();
+    }
+
+    // the loop ends: the user's message is a round of its own and makes the last reply's end a boundary
+    s.request(cat(reply, user_msg(), header()));
+    check(s.attach == g && g->boundary, "reminder loop: the user's message makes the last reply's end a boundary (" + where(s.attach) + ")");
+    const std::string nodes = list(s.nodes_of(g)), bounds = list(s.boundaries_of(g));
+    check(nodes == "10 " + std::to_string(g->pos) && bounds == nodes,
+          "reminder loop: the root and the boundary are the nodes left (" + nodes + "; boundaries " + bounds + ")");
+    check(s.tree.stats().nodes == 2,
+          "reminder loop: nothing of the loop's rounds is kept (" + std::to_string(s.tree.stats().nodes) + ")");
 }
 
 // §9 "回改上一条或更早的消息": the request goes back to the first user message's node; the turn after it is a fork.
@@ -781,9 +842,10 @@ void dumping() {
 }  // namespace
 
 int main() {
-    last_turn_tool();
+    last_round_tool();
     agent_loop();
     agent_loop_by_the_think_end();
+    agent_loop_with_reminders();
     edit_earlier_message();
     segment_stops_at_boundary();
     regenerate();

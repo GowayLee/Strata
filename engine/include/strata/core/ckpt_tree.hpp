@@ -54,31 +54,40 @@ struct ConversationKvRange {
 /// change: ThinkEnd appends as 4.
 enum class CkptPoint { Root, PromptEnd, GenerationEnd, Abort, ThinkEnd };
 
-/// True when the request's LAST turn is a tool result (§4): the role token after the second-to-last turn token
-/// (`turn_token`) is one of `roles`.  The last turn token belongs to the generation header (`<|im_start|>assistant\n
-/// <think>` sits four tokens from the end, five when the header closes the thinking itself), so the one before it
-/// opens the last content turn; fewer than two turn tokens, or none at all, counts as a user message.  Special
-/// tokens cannot appear in message text (the template's encoder runs allow_special=false), so a turn token is a turn
-/// boundary exactly, and the verdict does not depend on where the request mounts.  `n` is the prompt's length.
-inline bool ckpt_tree_last_turn_tool(const int32_t* ids, size_t n, int64_t turn_token,
-                                     const std::vector<int64_t>& roles) {
-    if (ids == nullptr || n == 0 || turn_token < 0 || roles.empty()) return false;
+/// True when the request's last ROUND is a tool result's (§4): the turns that end the content, back to the turn of
+/// a role that is neither a tool's nor a user's (the assistant's, the one that made the calls), with a tool role
+/// (`tool_roles`) among them.  A user turn (`user_roles`) stays in the round: a client may write its reminders into
+/// the history as user turns after the tool results, and they belong to the round as much as the tool turns do.
+/// The last turn token (`turn_token`) belongs to the generation header (`<|im_start|>assistant\n<think>` sits four
+/// tokens from the end, five when the header closes the thinking itself), so the one before it opens the last
+/// content turn; no content turn at all counts as a user message.  Special tokens cannot appear in message text
+/// (the template's encoder runs allow_special=false), so a turn token is a turn boundary exactly, and the verdict
+/// does not depend on where the request mounts.  `n` is the prompt's length.
+inline bool ckpt_tree_last_round_tool(const int32_t* ids, size_t n, int64_t turn_token,
+                                      const std::vector<int64_t>& tool_roles,
+                                      const std::vector<int64_t>& user_roles) {
+    if (ids == nullptr || n == 0 || turn_token < 0 || tool_roles.empty()) return false;
     const int64_t m = (int64_t) n;
-    int64_t last = -1;
-    for (int64_t i = m - 1; i >= 0; --i)
-        if ((int64_t) ids[(size_t) i] == turn_token) { last = i; break; }
-    if (last < 0) return false;
-    if (last == m - 4 || last == m - 5) {   // the generation header's: the content turn is the one before it
-        int64_t prev = -1;
-        for (int64_t i = last - 1; i >= 0; --i)
-            if ((int64_t) ids[(size_t) i] == turn_token) { prev = i; break; }
-        if (prev < 0) return false;   // no content turn at all: a bare prompt counts as a user message
-        last = prev;
+    // the last turn token at or before `from`, -1 when there is none
+    const auto turn_at = [&](int64_t from) {
+        for (int64_t i = from; i >= 0; --i)
+            if ((int64_t) ids[(size_t) i] == turn_token) return i;
+        return (int64_t) -1;
+    };
+    // whether the turn opening at `start` has one of `roles`
+    const auto role_is = [&](int64_t start, const std::vector<int64_t>& roles) {
+        if (start < 0 || start + 1 >= m) return false;
+        const int64_t role = (int64_t) ids[(size_t) (start + 1)];
+        return std::find(roles.begin(), roles.end(), role) != roles.end();
+    };
+    int64_t turn = turn_at(m - 1);
+    if (turn == m - 4 || turn == m - 5) turn = turn_at(turn - 1);   // the generation header's: the content turns are before it
+    bool tool = false;
+    for (; turn >= 0; turn = turn_at(turn - 1)) {
+        if (role_is(turn, tool_roles)) tool = true;
+        else if (!role_is(turn, user_roles)) break;   // another role's turn: the round ends after it
     }
-    if (last + 1 >= m) return false;
-    const int64_t role = (int64_t) ids[(size_t) (last + 1)];
-    for (int64_t r : roles) if (r == role) return true;
-    return false;
+    return tool;
 }
 
 struct CkptVertex {
@@ -189,8 +198,9 @@ public:
 
     /// §4, a request arrives at `n` (nullptr: there is no node at its attach position): the plain nodes above it are
     /// cleared, and those of the plain segment below it too, unless `n` is a root capture (every conversation hangs
-    /// under one); and it becomes a boundary when the request goes on from it, its last turn is a user message
-    /// (`tool_turn` is the caller's verdict, ckpt_tree_last_turn_tool), and it is a generation end or a think end.
+    /// under one); and it becomes a boundary when the request goes on from it with something that is not a tool
+    /// result (`tool_turn` is the caller's verdict, ckpt_tree_last_round_tool), and it is a generation end or a
+    /// think end.
     /// The tree does not read the tokens.
     void on_request(CkptVertex* n, bool continues_after, bool tool_turn);
 
