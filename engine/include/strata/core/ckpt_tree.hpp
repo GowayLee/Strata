@@ -89,7 +89,10 @@ public:
     int64_t budget() const { return budget_; }
     void set_budget(int64_t bytes) { budget_ = std::max<int64_t>(bytes, 0); }
     void set_drop(Drop drop) { drop_ = std::move(drop); }
-    /// The token that marks a tool result (<tool_response>); below 0 it is not known, and every continuation marks
+    /// The token that opens a tool result in what a request appends (248066, <tool_response> in the Qwen4
+    /// tokenizer).  It is the tokenizer's, not the tree's: below 0 the tool result is not known and every
+    /// continuation marks its node.  The Qwen4 template the service uses does not emit it - it writes a tool
+    /// result as a turn of the `tool` role, which the caller recognises beside it (§4)
     void set_tool_response(int64_t id) { tool_response_ = id; }
     void set_marked_cap(size_t n) { marked_cap_ = n; }
     /// The prompt read's rate, for a pruned tail's rebuild cost
@@ -150,11 +153,13 @@ public:
     CkptVertex* find(const int32_t* ids, size_t n, const std::vector<ConversationImageKey>& imgs, int64_t limit,
                      bool cvec, uint64_t loop_key) const;
 
-    /// True when ids[a, b) holds the tool-result token
+    /// True when ids[a, b) holds the tool-result token `set_tool_response` was given: that one token anywhere in
+    /// the segment.  It says nothing about a turn of the `tool` role; the caller checks that beside it
     bool has_tool_response(const int32_t* ids, int64_t a, int64_t b) const;
 
     /// §4, a request arrives at `n` (nullptr: there is no node at its attach position): the unmarked nodes above it
-    /// are cleared, and it is marked when the request goes on from it with no tool result.  A marked node that the
+    /// are cleared, and it is marked when the request goes on from it with no tool result.  The tree does not read
+    /// the tokens: `tool_response` is the caller's verdict on what the request appends.  A marked node that the
     /// path's cap lets go of (§7.3) is none of them: `on_cap` hears of each one, at its position
     void on_request(CkptVertex* n, bool continues_after, bool tool_response,
                     const std::function<void(int64_t)>& on_cap = nullptr);

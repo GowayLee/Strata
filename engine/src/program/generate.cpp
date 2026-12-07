@@ -544,9 +544,12 @@ bool ckpt_tree_env_verify() {
     static const bool on = [] { const char* v = std::getenv("STRATA_CKPT_TREE_VERIFY"); return v != nullptr && std::atoi(v) != 0; }();
     return on;
 }
-// STRATA_CKPT_TREE_TOOL_RESPONSE: the token that opens a tool result (<tool_response> of the Unsloth-style Qwen chat
-// template); a request that appends one to its node leaves that node unmarked (§4: its answer is not read again).
-// -1: none known
+// STRATA_CKPT_TREE_TOOL_RESPONSE: the token that opens a tool result (248066, <tool_response> in the Qwen4
+// tokenizer).  It is a special token of that vocabulary: the Unsloth-style template of the control package emits
+// it, the Qwen4 template the service uses does not - that one writes a tool result as a turn of the `tool` role
+// (below).  A request that appends one to its node leaves that node unmarked (§4: its answer is not read again).
+// -1: none known, and then a tool result this engine does not know is marked like any other continuation:
+// nothing here tells a tool result from prose, so the miss is quiet.
 int64_t ckpt_tree_tool_response_env() {
     static const int64_t id = [] {
         const char* v = std::getenv("STRATA_CKPT_TREE_TOOL_RESPONSE");
@@ -565,13 +568,17 @@ std::vector<int64_t> ckpt_tree_token_list_env(const char* name, const std::vecto
     if (out.empty()) out = fallback;
     return out;
 }
-// STRATA_CKPT_TREE_TOOL_ROLES: the role tokens of a tool-result turn (<|im_start|>tool ...: the Qwen4 template of
-// the tokenizer pack); such a turn in what a request appends means the same as a <tool_response>
+// STRATA_CKPT_TREE_TOOL_ROLES: the role tokens of a tool-result turn (13766, `tool`: the Qwen4 template in use
+// writes one as <|im_start|>tool\n...\n<|im_end|>).  Such a turn in what a request appends means the same as a
+// <tool_response>.  Both ids belong to the tokenizer: a model with another vocabulary needs them set here, or its
+// tool results are taken for continuations and keep their nodes marked.
 std::vector<int64_t> ckpt_tree_tool_roles_env() {
     static const std::vector<int64_t> roles = [] { return ckpt_tree_token_list_env("STRATA_CKPT_TREE_TOOL_ROLES", {13766}); }();   // tool
     return roles;
 }
-// Whether ids[a, b) holds the start of a turn whose role is one of `roles` (the turn token, then the role's)
+// Whether ids[a, b) holds the start of a turn whose role is one of `roles`.  Two assumptions of the template: the
+// role token comes right after the turn token, and `turn_token` is the engine's --turn-token (default 248045,
+// <|im_start|>, which the serve layer leaves at its default)
 bool ckpt_tree_turn_role(const int32_t* ids, int64_t a, int64_t b, int64_t turn_token, const std::vector<int64_t>& roles) {
     if (ids == nullptr || turn_token < 0 || roles.empty()) return false;
     for (int64_t i = std::max<int64_t>(a, 0); i + 1 < b; ++i)
@@ -14503,9 +14510,15 @@ int main(int argc, char** argv) {
         ckpt_pool.configure(ckpt_pool_env() || slot_ckpt_move_env() || ckpt_default_on, ckpt_pool_cap_env());
         if (ckpt_tree_on) {   // the state of a node the tree lets go of is a dropped checkpoint's: its vectors are the pool's
             ckpt_tree.set_drop([&ckpt_pool](strata::core::ConversationCheckpoint&& c) { ckpt_pool.give(std::move(c)); });
+            std::string tool_roles;
+            for (const int64_t r : ckpt_tree_tool_roles_env())
+                tool_roles += tool_roles.empty() ? std::to_string(r) : "," + std::to_string(r);
             std::fprintf(stderr, "strata serve: conversation cache: the checkpoint tree (STRATA_CKPT_TREE=1): %lld MiB of host RAM, "
-                                 "at most %zu marked nodes a path; the chain of checkpoints and the parked conversations are off\n",
-                         (long long) o.conversation_cache_mib, ckpt_tree_marked_cap_env());
+                                 "at most %zu marked nodes a path; a tool result is a turn of role %s or holds the token %lld "
+                                 "(the tokenizer's ids: STRATA_CKPT_TREE_TOOL_ROLES / STRATA_CKPT_TREE_TOOL_RESPONSE); "
+                                 "the chain of checkpoints and the parked conversations are off\n",
+                         (long long) o.conversation_cache_mib, ckpt_tree_marked_cap_env(), tool_roles.c_str(),
+                         (long long) ckpt_tree_tool_response_env());
         }
         auto segpool_kick = [&] {
             if (segpool == nullptr || !segpool_filler) return;
