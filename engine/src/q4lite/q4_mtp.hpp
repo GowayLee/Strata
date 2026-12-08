@@ -24,6 +24,8 @@
 #include <string>
 #include <vector>
 
+namespace strata::spec { class SuffixDrafter; }
+
 namespace strata::q4lite {
 
 struct SpecStats {
@@ -72,21 +74,12 @@ public:
     bool load_screen(const Q4File& target, std::string& err);   // draft over the 65536 token ids of the target file's Section 2 screen head (S4_K)
     bool set_tail(int T, std::string& err);   // --mtp-tail T (0..8, 0 = off): windows wider than T refresh only the last T kept rows in the drafter (one pass of T rows)
     void set_head_rows(int n);          // draft over the first n token ids only (0 = all): cheaper lm_head, the target still verifies every token
+    void set_need_conf(bool on);        // when false (default unless --mtp-conf > 0), skip top1_prob softmax so lossless bit-plane lm_head can run!
 
     uint64_t bytes() const;             // device bytes held (weights, experts, scratch, KV)
     std::string report() const;
-    bool profile = false;               // --profile: sync between the sections of step() and print per-section times
+    bool profile = false;               // --profile: sync between the sections of step() and keep per-section times
     std::string profile_report(bool reset = true);
-
-    // ---- the checkpoint store (q4_ckpt.hpp): the drafter's own caches of the positions it read (the images of an attention layer, q4_attn.hpp; blocking calls)
-    size_t ckpt_kv_bytes(int pg0, int pg1) const;
-    AttnKvLayout ckpt_kv_layout(int pg0, int pg1) const;                                                       // pages [pg0, pg1): attn_kv_export's layout
-    bool ckpt_kv_export(int pg0, int pg1, uint8_t* host, std::string& err);
-    bool ckpt_kv_import(int pg0, int pg1, const uint8_t* host, std::string& err);
-    bool ckpt_kv_assemble(const AttnSpan* spans, int n_spans, int pg1, uint8_t* host, std::string& err); // the image of pages [0, pg1) out of spans that tile them
-    size_t ckpt_ix_bytes() const;                                                                       // the indexer's raw tail and dead key
-    bool ckpt_ix_export(uint8_t* host, std::string& err);
-    bool ckpt_ix_import(const uint8_t* host, std::string& err);
 
 private:
     struct Impl;
@@ -112,6 +105,12 @@ struct SpecSampling {
 };
 bool spec_generate_sampled(Q4Engine& eng, Q4Mtp& mtp, const int* prompt, int P, int gen, int K, const SpecSampling& sp, std::vector<int>& out, SpecStats& st, std::string& err);
 
+// Host-side lossless rejection sampling of point-mass greedy drafts win[1..N-1] against N x V window logits win_lg.
+void spec_accept_sampled_host(const float* win_lg, int N, int V, const int* win, const SpecSampling& sp,
+                              const std::vector<int>& seq, std::mt19937_64& rng,
+                              std::vector<float>& copy, std::vector<int>& scratch, std::vector<int>& hist,
+                              int& keep_out, int& next_tok_out);
+
 
 // The cycle as an object (CLI loops and --serve).  One per engine + drafter.  The caller prefills with Q4Engine::forward chunk by chunk and calls chunk() after each non-last chunk
 // (next_tok = the first token of the next chunk) and start() after the last one's forward, once the first token is known; the drafter's rows need the engine's streams of that
@@ -122,10 +121,10 @@ class SpecDecoder {
 public:
     enum class DecodeEnd { Done, Stopped, Cancel, NeedPlain };
     SpecDecoder(Q4Engine& e, Q4Mtp& m, int K);
+    ~SpecDecoder();
     bool force_host = false;               // the host-accept cycle even for greedy requests (tests)
     void reset();                          // the engine was reset: the drafter starts empty
     void resume_at(int start);             // a request resumes at position `start` of the resident state: keeps the drafter when it covers exactly that, else resets it
-    void ckpt_restored(int pos) { mtp_pos_ = pos; }   // the checkpoint store put the drafter's caches of [0, pos) back (Q4Engine::ckpt_load): the next row is pos again
     bool chunk(const int* ids, int n, int done, int next_tok, std::string& err);
     bool start(const int* ids, int n, int done, int first_tok, std::string& err);
     bool decode(std::vector<int>& seq, int& made, int limit, const SpecSampling& sp, std::mt19937_64& rng, const std::function<bool(int)>& emit,
@@ -145,6 +144,10 @@ private:
     int mtp_pos_ = 0;
     LookupCfg lk_;
     std::unique_ptr<HostDrafter> hd_;
+    std::unique_ptr<strata::spec::SuffixDrafter> halo_pld_;   // STRATA_HALO_Q4: 0-ms Zen 5 PLD suffix graft (N <= 16)
 };
+
+// the Q4_G64 draft-head GEMV (Q8_1 activations) against the float-activation kernel and a host reference; random weights, no file (--mtp-q4-selftest)
+bool mtp_q4_selftest(int device, std::string& report);
 
 }  // namespace strata::q4lite

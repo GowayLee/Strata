@@ -655,7 +655,7 @@ def extract(gguf_path, out_dir) -> dict:
     from gguf_reader import GGUFFile
     tpl = GGUFFile(pathlib.Path(gguf_path)).metadata.get("tokenizer.chat_template")
     if tpl:
-        with open(out / "chat_template.jinja", "w", encoding="utf-8", newline="\n") as f: f.write(tpl)
+        (out / "chat_template.jinja").write_text(tpl, encoding="utf-8", newline="\n")
     return cfg
 
 

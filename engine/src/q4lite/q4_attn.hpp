@@ -22,6 +22,8 @@
 #include <cstdint>
 #include <string>
 
+#include "q4_sealkv_bw.hpp"
+
 namespace strata::q4lite {
 
 struct AttnShape {
@@ -33,6 +35,7 @@ struct AttnShape {
 };
 
 inline constexpr int kAttnVerifyMax = 16;
+inline constexpr int kAttnVerifyWideMax = 64;
 
 // caches of one attention layer for max_ctx positions (max_ctx a multiple of 4)
 struct AttnState {
@@ -44,6 +47,8 @@ struct AttnState {
     float* ix_pooled = nullptr;        // [max_ctx / 4 + 1][ixd]
     int32_t* ix_block_pos = nullptr;   // [1]
     int max_ctx = 0;
+    bool ix_elastic = false;           // Blackwell B4 fix: ix_pooled lives in KvElastic VMM pool
+    int ix_init_pages = 0;             // mapped pages at init when ix_elastic == true
     // --kv int8 | fp8 | k8v4 (lane Q4-KV; the Flash-Next kv_q8 / kv_q4 pools, same layout): k_pool / v_pool are null then.
     //   int8, fp8: k_q, v_q [page][kv_head][4][hd] bytes + k_scale, v_scale [page][kv_head][4][hd/64] fp16;  k8v4: k_q + k_scale (int8 K), v_q4 (rotated q4_0 V)
     int kv_fmt = 0;                    // kKvFp16 .. kKvK8V4 (attn_kv_format() when the state was carved)
@@ -53,9 +58,15 @@ struct AttnState {
     uint16_t* v_scale = nullptr;
     uint8_t* v_q4 = nullptr;
     uint8_t* k_q4 = nullptr;           // q4_0: K and V both rotated q4_0 (k_q4, v_q4), queries rotated, output rotated back
+    SealKvState seal;                  // --kv seal4 | seal2: Blackwell Block-16 FWHT-128 + Lloyd-Max KV cache
+    // STRATA_HALO_Q4 (fast form): compact INT8 indexer blocks + 16-block upper-bound envelopes (null when switch off / exact)
+    void* ix_i8 = nullptr;
+    void* ix_env = nullptr;
+    // STRATA_HALO_Q4: true when KV pools & page_table are owned by StrixRadixPagedArena (non-identity page table)
+    bool paged = false;
 };
-inline bool attn_state_present(const AttnState& s) { return s.k_pool != nullptr || s.k_q != nullptr || s.k_q4 != nullptr; }   // a carved attention layer (any KV format)
-enum AttnKvFormat : int { kKvFp16 = 0, kKvInt8 = 1, kKvFp8 = 2, kKvK8V4 = 3, kKvQ4 = 4 };
+inline bool attn_state_present(const AttnState& s) { return s.k_pool != nullptr || s.k_q != nullptr || s.k_q4 != nullptr || s.seal.k_seal != nullptr; }   // a carved attention layer (any KV format)
+enum AttnKvFormat : int { kKvFp16 = 0, kKvInt8 = 1, kKvFp8 = 2, kKvK8V4 = 3, kKvQ4 = 4, kKvSeal4 = 5, kKvSeal2 = 6 };
 // the process-wide KV format of every attention layer (set once before attn_state_bytes / attn_state_assign; default fp16 = the code as it was).  fp8 also flips the
 // kernels' E4M3 switch.  Returns false for an unknown value.
 bool attn_set_kv_format(int fmt);
@@ -65,36 +76,17 @@ const char* attn_kv_format_name(int fmt);
 size_t attn_state_bytes(const AttnShape& s, int max_ctx);               // all of the above (16 B aligned parts)
 bool attn_state_assign(const AttnShape& s, int max_ctx, void* base, AttnState& out);   // carve; also fills the page table (needs a stream sync by the caller)
 size_t attn_state_bytes_ext(const AttnShape& s, int max_ctx);           // Q4-ELASTIC: the same without the K / V pools (given from outside: q4_kv_elastic.hpp)
+size_t attn_state_bytes_ext_ix(const AttnShape& s, int max_ctx);        // Blackwell B4 fix: without K / V AND without ix_pooled (all in KvElastic)
 // one KV array of an attention layer (the pools of the current KV format: fp16 2, int8 / fp8 4, q4_0 2, k8v4 3 arrays): bytes per position and for max_ctx positions
-struct KvPoolSpec { uint64_t per_cell = 0, full = 0; };
+struct KvPoolSpec { uint64_t per_cell = 0, full = 0, extra = 0; };
 int attn_kv_pool_specs(const AttnShape& s, int max_ctx, KvPoolSpec out[4]);   // the count, in the order attn_state_assign_ext takes the pools
+int attn_kv_pool_specs_ext(const AttnShape& s, int max_ctx, KvPoolSpec out[5], bool elastic_ix);
 bool attn_state_assign_ext(const AttnShape& s, int max_ctx, void* base, uint8_t* const* pools, int n_pools, AttnState& out);
+bool attn_state_assign_ext_ix(const AttnShape& s, int max_ctx, void* base, uint8_t* const* pools, int n_pools, int init_cells, AttnState& out);
+// STRATA_HALO_Q4: paged-arena metadata only (reuses external shared KV pools + external slot page_table; paged = true)
+size_t attn_state_bytes_paged_meta(const AttnShape& s, int max_ctx);
+bool attn_state_assign_paged(const AttnShape& s, int max_ctx, void* meta_base, uint8_t* const* pools, int n_pools, int32_t* ext_page_table, AttnState& out);
 void attn_state_reset(const AttnShape& s, const AttnState& st, cudaStream_t stream);
-
-// ---- the checkpoint store (q4_ckpt.hpp): the caches of positions that were read, as host bytes
-// The K / V arrays of the state's KV format (the pools attn_state_assign / attn_state_assign_ext took: 2..4 of them) and their bytes per cell.  A page is 4 cells.  Returns the count.
-int attn_state_pools(const AttnShape& s, const AttnState& st, uint8_t* ptr[4], uint64_t per_cell[4]);
-// where attn_kv_export puts the parts of pages [pg0, pg1): every array's pages in pool order, then the indexer's pooled keys of rows [pg0, pg1] (row pg1 is the spare slot's
-// while the state holds 4 * pg1 - 3 .. 4 * pg1 cells; a block that completes later overwrites it).  total = the bytes of the export.
-struct AttnKvLayout {
-    int n_pools = 0;
-    size_t pool_off[4] = {0, 0, 0, 0}, page_bytes[4] = {0, 0, 0, 0};
-    size_t pooled_off = 0, row_bytes = 0, total = 0;
-};
-AttnKvLayout attn_kv_layout(const AttnShape& s, const AttnState& st, int pg0, int pg1);
-// the caches of pages [pg0, pg1) to host memory (dst: attn_kv_layout(...).total bytes) and back; both end having waited for `stream`.  Import: the pools must be mapped up to
-// page pg1 (KvElastic::ensure); the cells of the last page at or beyond the sequence's end are never read.
-bool attn_kv_export(const AttnShape& s, const AttnState& st, int pg0, int pg1, uint8_t* dst, cudaStream_t stream, std::string& err);
-bool attn_kv_import(const AttnShape& s, AttnState& st, int pg0, int pg1, const uint8_t* src, cudaStream_t stream, std::string& err);
-// a host image of pages [lo, hi) (attn_kv_export's layout of that range)
-struct AttnSpan { int lo = 0, hi = 0; const uint8_t* data = nullptr; };
-// the image of pages [0, pg1) out of spans that tile them, in order from the first page: a span's last page may be stored again by the next one (a node of the store
-// re-stores the page its parent ended in), and then the later span's copy is the one that counts.  dst: attn_kv_layout(s, st, 0, pg1).total bytes.
-bool attn_kv_assemble(const AttnShape& s, const AttnState& st, const AttnSpan* spans, int n_spans, int pg1, uint8_t* dst, std::string& err);
-// the indexer's state that no position rewinds: the raw tail (kTail keys) and the dead key
-size_t attn_ix_bytes(const AttnShape& s);
-bool attn_ix_export(const AttnShape& s, const AttnState& st, uint8_t* dst, std::string& err);
-bool attn_ix_import(const AttnShape& s, AttnState& st, const uint8_t* src, std::string& err);
 
 // per-call scratch for up to max_n tokens
 struct AttnScratch {
@@ -109,6 +101,7 @@ struct AttnScratch {
     float* attn = nullptr;             // [max_n][nh*hd]
     float* attn_scratch = nullptr;     // attn_batch x per-query split-K partials
     float* v_rot = nullptr;            // [max_n][nkv*hd] the rotated V of --kv k8v4 / q4_0 (null otherwise)
+    void* tp_buf = nullptr;            // STRATA_HALO_Q4 (fast form): two-pass INT8 QSA scratch (null when switch off / exact / max_n < 16)
     int max_n = 0, max_blocks = 0, cap = 0, sel_batch = 256, attn_batch = 32;
 };
 size_t attn_scratch_bytes(const AttnShape& s, int max_n, int max_ctx);
@@ -130,11 +123,17 @@ void attn_global_release();
 // what a speculative window needs to be undone: the indexer's raw tail (an accepted prefix's tokens share its slots with later tokens) and the window's raw keys
 struct AttnVerifyBuf {
     float* tail_save = nullptr;        // [3][ixd]
-    float* raw = nullptr;              // [kAttnVerifyMax][ixd]
+    float* raw = nullptr;              // [cap][ixd]
+    float* k_save = nullptr;           // [kAttnVerifyMax][nkv*hd] normed+roped K for tree commit
+    float* v_save = nullptr;           // [kAttnVerifyMax][nkv*hd] raw V for tree commit
+    float* k_win = nullptr;            // [kAttnVerifyMax][nkv*hd] gathered winning K
+    float* v_win = nullptr;            // [kAttnVerifyMax][nkv*hd] gathered winning V
+    float* raw_win = nullptr;          // [kAttnVerifyMax][ixd]    gathered winning raw indexer keys
     int n = 0, pos0 = 0;
+    int cap = kAttnVerifyMax;
 };
-size_t attn_verify_bytes(const AttnShape& s);
-bool attn_verify_assign(const AttnShape& s, void* base, AttnVerifyBuf& out);
+size_t attn_verify_bytes(const AttnShape& s, int max_n = kAttnVerifyMax);
+bool attn_verify_assign(const AttnShape& s, void* base, AttnVerifyBuf& out, int max_n = kAttnVerifyMax);
 
 struct AttnOptions {
     bool score_tc = true;              // tensor-core group scores on sm_80+ (3xTF32) when available; false: the FP32 warp kernel everywhere
@@ -160,17 +159,25 @@ bool attn_decode_dev_assign(void* base, AttnDecodeDev& out);
 void attn_decode_set_pos(const AttnShape& s, const AttnDecodeDev& d, int pos, cudaStream_t stream);
 bool attn_decode_dev(const AttnShape& s, const AttnWeights& w, const AttnState& st, AttnScratch& sc, const AttnDecodeDev& d, const float* q_proj, const float* k_proj,
                      const float* v_proj, const float* idx_qk, float* out, cudaStream_t stream, std::string& err);
+// STRATA_HALO_Q4: single-stream batched decode across B <= 64 independent slots (zero OS threads, zero stream forks/joins;
+// exact same arithmetic as per-slot decode in EXACT and FAST modes)
+bool attn_decode_batch_slots(const AttnShape& s, const AttnWeights& w, const AttnState* const* sts, AttnScratch& sc,
+                             const float* q_proj, const float* k_proj, const float* v_proj, const float* idx_qk,
+                             int B, const int* pos_of, float* out, cudaStream_t stream, std::string& err);
 
 // ---- graph-capturable speculative windows of n = 1..16 tokens (the same idea for several tokens): positions / step records of the window in device memory
 // (attn_win_set_pos, one kernel launch outside the graph), attn_window_dev = attn_run with device positions and capacity-sized grids (n is a constant of the capture),
 // attn_window_commit_dev = the rollback with the accepted count read from device memory (restores the indexer's raw tail and re-appends the kept tokens).
 // Warm each n up once eagerly before capturing it.
 struct AttnWinDev {
-    int32_t* pos_q = nullptr;   // [16 * nh]   rope positions of the query rows
-    int32_t* pos_k = nullptr;   // [16 * nkv]
-    int32_t* pos_i = nullptr;   // [16 * ixh]
-    int32_t* steps = nullptr;   // [16][4] step records
-    int32_t* posc = nullptr;    // [16] positions of the commit's re-append (-1 = skipped)
+    int32_t* pos_q = nullptr;     // [16 * nh]   rope positions of the query rows
+    int32_t* pos_k = nullptr;     // [16 * nkv]
+    int32_t* pos_i = nullptr;     // [16 * ixh]
+    int32_t* steps = nullptr;     // [16][4] step records (logical pos = pos0 + depth[t])
+    int32_t* posc = nullptr;      // [16] positions of the commit's re-append (-1 = skipped)
+    int32_t* steps_kv = nullptr;  // [16][4] provisional KV cell step records (cell = pos0 + t)
+    int32_t* steps_win = nullptr; // [16][4] winning KV cell step records (cell = pos0 + min(t, keep-1))
+    int32_t* pos0_save = nullptr; // [1]     saved *pos0_dev from attn_win_set_tree_dev
 };
 size_t attn_win_dev_bytes(const AttnShape& s);
 bool attn_win_dev_assign(const AttnShape& s, void* base, AttnWinDev& out);
@@ -181,6 +188,14 @@ bool attn_window_dev(const AttnShape& s, const AttnWeights& w, const AttnState& 
                      const float* k_proj, const float* v_proj, const float* idx_qk, float* out, cudaStream_t stream, std::string& err);
 bool attn_window_commit_dev(const AttnShape& s, const AttnWeights& w, const AttnState& st, const AttnWinDev& d, const AttnVerifyBuf& vb, int n, const int32_t* keep_dev,
                             cudaStream_t stream, std::string& err);
+
+// Blackwell Stage 9: graph-capturable m<=16 tree verify + commit (100% greedy bit-identical to T=1).
+void attn_win_set_tree_dev(const AttnShape& s, const AttnWinDev& d, const int32_t* pos0_dev, const int32_t* d_depth, int n, cudaStream_t stream);
+bool attn_window_tree_dev(const AttnShape& s, const AttnWeights& w, const AttnState& st, AttnScratch& sc, const AttnWinDev& d, const AttnVerifyBuf& vb, int n,
+                          const int32_t* d_anc, const float* q_proj, const float* k_proj, const float* v_proj, const float* idx_qk, float* out,
+                          cudaStream_t stream, std::string& err);
+bool attn_window_commit_tree_dev(const AttnShape& s, const AttnWeights& w, const AttnState& st, AttnScratch& sc, const AttnWinDev& d, const AttnVerifyBuf& vb, int n,
+                                 const int32_t* d_win_slots, const int32_t* keep_dev, cudaStream_t stream, std::string& err);
 
 // the state after the first n_keep tokens of the window attn_run(..., vb) processed (0 <= n_keep <= vb.n): KV needs nothing (positions are overwritten), the indexer's
 // tail is restored and the kept tokens' raw keys re-appended
