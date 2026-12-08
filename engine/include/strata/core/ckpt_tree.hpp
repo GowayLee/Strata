@@ -2,12 +2,13 @@
 //
 // The conversations an engine has read, kept in host RAM as one tree.  A VERTEX sits at a token position and holds
 // the K/V of the cells since its parent (a branch) and, until it is cleared, the running state at that position (a
-// NODE).  The engine captures at five kinds of point - the end of the system prompt, four tokens before the end of
-// each prompt, the end of a thinking block, the end of each generation, and where a request was stopped - and each
-// capture is one vertex under the request's last one.
+// NODE).  The engine captures at four kinds of point - the end of the system prompt, four tokens before the end of
+// each prompt, the end of each generation, and where a request was stopped - and each capture is one vertex under the
+// request's last one.  (The think end was a fifth from 2026-12-07 evening to 2026-12-08 afternoon, §13: the write-back
+// mismatch it was built for does not happen at a thinking block's end.)
 //
-// A node may be a BOUNDARY (§2, §4): it says a user's message mounts here, and only three kinds of node can be one -
-// the root (born one), a generation end and a think end (the next request's verdict makes them one).  The plain nodes
+// A node may be a BOUNDARY (§2, §4): it says a user's message mounts here, and only two kinds of node can be one -
+// the root (born one) and a generation end (the next request's verdict makes it one).  The plain nodes
 // above the node the request attaches to are cleared when it arrives, and so are those of the plain segment right
 // below it: the captures the request before left under it that this one did not come back through (their state goes,
 // the vertex and its K/V stay, so every path from the root stays K/V-complete).  A prompt end or a stopped position
@@ -51,8 +52,8 @@ struct ConversationKvRange {
 };
 
 /// Where a capture was taken (§3.1).  The numeric order is the structure dump's point code (§12.6) and must not
-/// change: ThinkEnd appends as 4.
-enum class CkptPoint { Root, PromptEnd, GenerationEnd, Abort, ThinkEnd };
+/// change (4 was the think end; it is gone and is not reused).
+enum class CkptPoint { Root, PromptEnd, GenerationEnd, Abort };
 
 /// True when the request's last ROUND is a tool result's (§4): the turns that end the content, back to the turn of
 /// a role that is neither a tool's nor a user's (the assistant's, the one that made the calls), with a tool role
@@ -95,8 +96,10 @@ struct CkptVertex {
     CkptVertex* parent = nullptr;  ///< null for the tree's own root (pos 0: no state, no K/V)
     std::vector<std::unique_ptr<CkptVertex>> children;
     uint64_t path_hash = 0;        ///< of tokens [0, pos)
+    uint64_t img_sig = 0;          ///< of the pictures below `pos` (ckpt_img_sig; 0: none): the cells are theirs as
+                                   ///< much as the tokens'
     CkptPoint point = CkptPoint::PromptEnd;   ///< the capture that last gave this vertex its state (§12.6's dump reads it)
-    bool boundary = false;         ///< a user's message mounts here (§2: root, generation end, think end only)
+    bool boundary = false;         ///< a user's message mounts here (§2: root and generation end only)
     bool has_state = false;
     bool cvec = true;              ///< the control vector the state and the K/V were read with
     uint64_t loop_key = 0;         ///< the loop mode they were read with
@@ -113,6 +116,19 @@ inline constexpr uint64_t kCkptHashMul = 1099511628211ull;
 inline uint64_t ckpt_path_hash(uint64_t parent_hash, const int32_t* tokens, size_t n) {
     uint64_t h = parent_hash;
     for (size_t i = 0; i < n; ++i) h = h * kCkptHashMul + (uint64_t) ((uint32_t) tokens[i] + 1u);
+    return h;
+}
+
+/// The signature of the pictures below `pos`, in order of position (0: none).  A picture's tokens are placeholders: the
+/// same tokens read with other pictures are other cells, and open another vertex (§8) as they are another
+/// conversation to `find`.
+inline uint64_t ckpt_img_sig(const std::vector<ConversationImageKey>& imgs, int64_t pos) {
+    uint64_t h = 0;
+    for (const ConversationImageKey& i : imgs) {   // in order of position
+        if (i.start >= pos) break;
+        h = h * kCkptHashMul + (uint64_t) i.start + 1u;
+        h = h * kCkptHashMul + i.hash;
+    }
     return h;
 }
 
@@ -159,11 +175,12 @@ public:
     /// there), its K/V's bytes, and how long the path through it has been idle. The epoch anchors `now` to wall time.
     std::string structure_dump() const;
 
-    /// The child of `parent` at `pos` whose tokens hash to `path_hash` and that was read with the same steering (the
-    /// control vector, the loop mode: they change every cell), made when it is not there (no state, no K/V,
-    /// no state and no K/V; its steering is the one given).  `pos` is past the parent's.  Null: no such parent, or no position
-    /// past it.
-    CkptVertex* open(CkptVertex* parent, int64_t pos, uint64_t path_hash, bool cvec = true, uint64_t loop_key = 0);
+    /// The child of `parent` at `pos` whose tokens hash to `path_hash` and that was read with the same pictures below
+    /// `pos` (`img_sig`, ckpt_img_sig) and the same steering (the control vector, the loop mode: each changes every
+    /// cell), made when it is not there (no state, no K/V; its pictures and steering are the ones given).  `pos` is
+    /// past the parent's.  Null: no such parent, or no position past it.
+    CkptVertex* open(CkptVertex* parent, int64_t pos, uint64_t path_hash, bool cvec = true, uint64_t loop_key = 0,
+                     uint64_t img_sig = 0);
     /// A vertex that never got its capture (no state, no K/V, no children) leaves again
     void close(CkptVertex* v);
 
@@ -199,8 +216,7 @@ public:
     /// §4, a request arrives at `n` (nullptr: there is no node at its attach position): the plain nodes above it are
     /// cleared, and those of the plain segment below it too, unless `n` is a root capture (every conversation hangs
     /// under one); and it becomes a boundary when the request goes on from it with something that is not a tool
-    /// result (`tool_turn` is the caller's verdict, ckpt_tree_last_round_tool), and it is a generation end or a
-    /// think end.
+    /// result (`tool_turn` is the caller's verdict, ckpt_tree_last_round_tool), and it is a generation end.
     /// The tree does not read the tokens.
     void on_request(CkptVertex* n, bool continues_after, bool tool_turn);
 
@@ -253,14 +269,18 @@ private:
     bool fake_now_ = false;
 };
 
-inline CkptVertex* CkptTree::open(CkptVertex* parent, int64_t pos, uint64_t path_hash, bool cvec, uint64_t loop_key) {
+inline CkptVertex* CkptTree::open(CkptVertex* parent, int64_t pos, uint64_t path_hash, bool cvec, uint64_t loop_key,
+                                 uint64_t img_sig) {
     if (parent == nullptr || pos <= parent->pos || pos <= 0) return nullptr;
     for (const auto& c : parent->children)
-        if (c->pos == pos && c->path_hash == path_hash && c->cvec == cvec && c->loop_key == loop_key) return c.get();
+        if (c->pos == pos && c->path_hash == path_hash && c->img_sig == img_sig && c->cvec == cvec &&
+            c->loop_key == loop_key)
+            return c.get();
     auto v = std::make_unique<CkptVertex>();
     v->pos = pos;
     v->parent = parent;
     v->path_hash = path_hash;
+    v->img_sig = img_sig;
     v->cvec = cvec;
     v->loop_key = loop_key;
     v->used = parent->used;
@@ -324,12 +344,10 @@ inline void CkptTree::on_request(CkptVertex* n, bool continues_after, bool tool_
     if (n == nullptr || n->parent == nullptr) return;
     for (CkptVertex* a = n->parent; a != nullptr && a->parent != nullptr; a = a->parent)
         if (!a->boundary) clear(a);
-    // the request before left its captures under `n` (a prompt end, a think end, a generation end, a stop) and this
-    // one mounts `n` without coming back through them: they are below the mount, not above it
+    // the request before left its captures under `n` (a prompt end, a generation end, a stop) and this one mounts
+    // `n` without coming back through them: they are below the mount, not above it
     if (n->point != CkptPoint::Root) clear_segment_below(n);
-    if (continues_after && !tool_turn &&
-        (n->point == CkptPoint::GenerationEnd || n->point == CkptPoint::ThinkEnd))
-        n->boundary = true;
+    if (continues_after && !tool_turn && n->point == CkptPoint::GenerationEnd) n->boundary = true;
     touch(n);
 }
 

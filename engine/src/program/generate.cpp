@@ -544,25 +544,6 @@ bool ckpt_tree_env_verify() {
     static const bool on = [] { const char* v = std::getenv("STRATA_CKPT_TREE_VERIFY"); return v != nullptr && std::atoi(v) != 0; }();
     return on;
 }
-// STRATA_CKPT_TREE_THINK_START: the token that opens a thinking block (248068, <think> in the Qwen4 tokenizer).
-// A prompt that ends with it starts a generation inside a thinking block, which is what the think-end capture
-// (§3.1) tracks.  -1 or a token the vocabulary does not have: the tracking never starts
-int64_t ckpt_tree_think_start_env() {
-    static const int64_t id = [] {
-        const char* v = std::getenv("STRATA_CKPT_TREE_THINK_START");
-        return v != nullptr ? (int64_t) std::atoll(v) : (int64_t) 248068;
-    }();
-    return id;
-}
-// STRATA_CKPT_TREE_THINK_END: the token that closes one (248069, </think>).  Seeing it during the generation is
-// what promotes the ring's newest snapshot into the tree
-int64_t ckpt_tree_think_end_env() {
-    static const int64_t id = [] {
-        const char* v = std::getenv("STRATA_CKPT_TREE_THINK_END");
-        return v != nullptr ? (int64_t) std::atoll(v) : (int64_t) 248069;
-    }();
-    return id;
-}
 // A comma-separated list of token ids in the environment variable `name`; `fallback` when it is not set or names none
 std::vector<int64_t> ckpt_tree_token_list_env(const char* name, const std::vector<int64_t>& fallback) {
     std::vector<int64_t> out;
@@ -588,34 +569,6 @@ std::vector<int64_t> ckpt_tree_tool_roles_env() {
 std::vector<int64_t> ckpt_tree_user_roles_env() {
     static const std::vector<int64_t> roles = [] { return ckpt_tree_token_list_env("STRATA_CKPT_TREE_USER_ROLES", {846}); }();   // user
     return roles;
-}
-// STRATA_CKPT_TREE_T_STRIDE: tokens between the think ring's saves (§3.1).  The ring copies the running state out
-// to the host at this pace once the thinking block is T_MIN deep; the granularity of a think-end capture is one
-// stride, so a mount at a stride's end re-reads at most this many tokens (~30 ms at the prompt read's pace)
-int64_t ckpt_tree_t_stride_env() {
-    static const int64_t stride = [] {
-        const char* v = std::getenv("STRATA_CKPT_TREE_T_STRIDE");
-        return v != nullptr ? std::max<long long>(1, std::atoll(v)) : (long long) 128;
-    }();
-    return stride;
-}
-// STRATA_CKPT_TREE_T_MIN: thinking tokens before the ring's first save.  Below it a think-end capture would sit
-// too close to the prompt-end capture to be worth its own state
-int64_t ckpt_tree_t_min_env() {
-    static const int64_t tmin = [] {
-        const char* v = std::getenv("STRATA_CKPT_TREE_T_MIN");
-        return v != nullptr ? std::max<long long>(1, std::atoll(v)) : (long long) 512;
-    }();
-    return tmin;
-}
-// STRATA_CKPT_TREE_T_DEPTH: snapshots the ring keeps (0: the think-end capture is off entirely).  It rotates: the
-// oldest gives its slot to the newest save, and the promotion moves the slot's checkpoint into the tree
-int64_t ckpt_tree_t_depth_env() {
-    static const int64_t depth = [] {
-        const char* v = std::getenv("STRATA_CKPT_TREE_T_DEPTH");
-        return v != nullptr ? std::max<long long>(0, std::atoll(v)) : (long long) 4;
-    }();
-    return depth;
 }
 // STRATA_CKPT_TREE_SYSTEM_ROLES: the role tokens of the system prompt (system, developer): the root is captured at
 // the first turn that has another role
@@ -14540,15 +14493,8 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "strata serve: conversation cache: the checkpoint tree (STRATA_CKPT_TREE=1): %lld MiB of host RAM; "
                                  "a tool result is a round of tool or user turns with a tool turn in it (the tokenizer's ids %s, "
                                  "STRATA_CKPT_TREE_TOOL_ROLES, and %s, STRATA_CKPT_TREE_USER_ROLES); "
-                                 "the think end is tracked while the reply runs inside a thinking block that opens with token %lld "
-                                 "and closes with %lld (STRATA_CKPT_TREE_THINK_START / STRATA_CKPT_TREE_THINK_END): a snapshot every "
-                                 "%lld thinking tokens from the %lldth (stride/min, STRATA_CKPT_TREE_T_STRIDE / STRATA_CKPT_TREE_T_MIN), "
-                                 "%lld slots (STRATA_CKPT_TREE_T_DEPTH); "
                                  "the chain of checkpoints and the parked conversations are off\n",
-                         (long long) o.conversation_cache_mib, tool_roles.c_str(), user_roles.c_str(),
-                         (long long) ckpt_tree_think_start_env(), (long long) ckpt_tree_think_end_env(),
-                         (long long) ckpt_tree_t_stride_env(), (long long) ckpt_tree_t_min_env(),
-                         (long long) ckpt_tree_t_depth_env());
+                         (long long) o.conversation_cache_mib, tool_roles.c_str(), user_roles.c_str());
         }
         auto segpool_kick = [&] {
             if (segpool == nullptr || !segpool_filler) return;
@@ -15444,11 +15390,13 @@ int main(int argc, char** argv) {
         // out of the session it replaces.
         const strata::core::QsaState* const tree_draft = use_mtp ? &mtp.kv_state() : nullptr;
         bool tree_fail = false;   // the last capture met an unwell GPU: its request ends, as for a checkpoint (#3350)
-        auto ckpt_tree_open = [&](strata::core::CkptVertex* parent, int64_t pos, uint64_t hash) {   // (read as the session is)
+        // (read as the session is, and with the pictures below `pos`: the same tokens read with other pictures are
+        // other cells, and open another vertex)
+        auto ckpt_tree_open = [&](strata::core::CkptVertex* parent, int64_t pos, uint64_t hash, uint64_t img_sig) {
 #ifdef STRATA_WITH_LOOP
-            return ckpt_tree.open(parent, pos, hash, cvec_cached, loop_key_cached);
+            return ckpt_tree.open(parent, pos, hash, cvec_cached, loop_key_cached, img_sig);
 #else
-            return ckpt_tree.open(parent, pos, hash, cvec_cached, 0);
+            return ckpt_tree.open(parent, pos, hash, cvec_cached, 0, img_sig);
 #endif
         };
         auto ckpt_tree_admit = [&](uint64_t need) {   // the RAM floor
@@ -15477,7 +15425,7 @@ int main(int argc, char** argv) {
             const uint64_t hash = strata::core::ckpt_path_hash(parent->path_hash, toks.data() + parent->pos,
                                                                (size_t) (pos - parent->pos));
             CkptVertex* const was_tip = ckpt_tree.tip();
-            CkptVertex* v = ckpt_tree_open(parent, pos, hash);
+            CkptVertex* v = ckpt_tree_open(parent, pos, hash, strata::core::ckpt_img_sig(imgs, pos));
             if (v == nullptr) return nullptr;
             v->point = kind;
             ckpt_tree.set_tip(v);   // (the request's path from here on: nothing is pruned through it)
@@ -15551,8 +15499,7 @@ int main(int argc, char** argv) {
             if (kv) ckpt_tree.set_kv(v, std::move(kv));
             if (kind == strata::core::CkptPoint::Root) ckpt_tree.mark_boundary(v);   // (§3.1: the root starts as the boundary)
             pool_topup();
-            static const char* const point_name[] = {"the root", "the prompt end", "the generation end", "a stopped request",
-                                                     "the think end"};
+            static const char* const point_name[] = {"the root", "the prompt end", "the generation end", "a stopped request"};
             const strata::core::CkptTree::Stats st = ckpt_tree.stats();
             std::fprintf(stderr, "strata serve: ckpt tree: captured %s at %lld (%s%s%s) in %.1f ms: sync %.1f, state %.1f, K/V %.1f; "
                                  "tree: %zu vertices, %zu nodes, %lld MiB\n",
@@ -20241,8 +20188,8 @@ int main(int argc, char** argv) {
                 }
                 // §4, at the request's arrival: the plain nodes above the one it mounts through are cleared, and so
                 // are those of the plain segment below it (the captures the request before left under it that this one
-                // did not come back through: a reply's generation end when the request mounts its think end; never
-                // under a root capture); and that one becomes a boundary when the request goes on from it with
+                // did not come back through: a reply's generation end when the request mounts the prompt end in front of
+                // it; never under a root capture); and that one becomes a boundary when the request goes on from it with
                 // something that is not a tool result.
                 // The request ends with a tool result when its last round has a tool turn in it: the tool turns and
                 // the user turns back to a turn of another role, the generation header's own excepted.  Both role
@@ -22956,92 +22903,6 @@ int main(int argc, char** argv) {
             };
             const int64_t rounds_at_start = rounds;
             for (int64_t i = 0; i < p; ++i) consumed.push_back((int32_t) ids[(size_t) i]);
-            // ckpt-tree v2 (§3.1): the think-end capture's ring.  A prompt that ends with <think> starts a generation
-            // inside a thinking block, and the request after it comes back mounted before the reasoning - so while the
-            // reply runs in there, the running state is copied out to a small host ring every T_STRIDE thinking tokens
-            // past T_MIN, at the accept points (where a window has just committed).  When </think> is seen, the newest
-            // snapshot at or before </think> - 4 becomes the think-end capture, its checkpoint moving into the tree; a
-            // generation that ends inside the block (a truncated answer) promotes at its end, a cancelled one keeps
-            // nothing.  The - 4 is the write-back's trim approximation: a snapshot that overshoots the reasoning's end
-            // is not matched by the next request's tokens, and the mount falls back to a nearer capture
-            const int64_t t_think_start = ckpt_tree_think_start_env(), t_think_end = ckpt_tree_think_end_env();
-            bool t_track = ckpt_tree_on && req_ckpt && ckpt_tree_t_depth_env() > 0 && t_think_start > 0 && t_think_end > 0 &&
-                           n > 0 && (int64_t) tree_ids[(size_t) (n - 1)] == t_think_start;
-            int64_t t_seen = -1;   // where </think> sat among the committed tokens, -1: not yet
-            int64_t t_last = (int64_t) consumed.size() + ckpt_tree_t_min_env() - ckpt_tree_t_stride_env();
-            size_t t_ring_i = 0;
-            const size_t t_slots = (size_t) std::max<int64_t>(1, ckpt_tree_t_depth_env());
-            std::vector<ConvCheckpoint> t_ring(t_slots);
-            std::vector<int64_t> t_ring_pos(t_slots, -1);
-            int64_t t_snaps = 0;   // what the ring cost this request: the snapshots it took and the decode time they stopped
-            double t_sync_ms = 0.0, t_copy_ms = 0.0, t_sync_ms_max = 0.0, t_copy_ms_max = 0.0;
-            auto t_since = [](const Clock::time_point t) {
-                return std::chrono::duration<double, std::milli>(Clock::now() - t).count();
-            };
-            auto tree_think_promote = [&](const std::vector<int32_t>& toks) {
-                const int64_t target = t_seen - 4;
-                int best = -1;
-                for (size_t k = 0; k < t_slots; ++k)
-                    if (t_ring_pos[k] >= 0 && t_ring_pos[k] <= target && (best < 0 || t_ring_pos[k] > t_ring_pos[(size_t) best]))
-                        best = (int) k;
-                if (best < 0)
-                    std::fprintf(stderr, "strata serve: ckpt tree: the think end at %lld has no snapshot at or before %lld "
-                                         "to capture\n", (long long) t_seen, (long long) target);
-                else {
-                    const int64_t pos = t_ring_pos[(size_t) best];
-                    t_ring_pos[(size_t) best] = -1;
-                    ckpt_tree_take(strata::core::CkptPoint::ThinkEnd, pos, toks, req_imgs, &t_ring[(size_t) best]);
-                }
-                std::fprintf(stderr, "strata serve: ckpt tree ring: %lld snapshot%s this request, the decode stopped %.1f ms "
-                                     "in all (sync %.1f, copy %.1f; the worst one %.1f sync + %.1f copy)\n",
-                             (long long) t_snaps, t_snaps == 1 ? "" : "s", t_sync_ms + t_copy_ms, t_sync_ms, t_copy_ms,
-                             t_sync_ms_max, t_copy_ms_max);
-            };
-            // One accept point's fresh tokens: the </think> check and, still inside the block, the ring's next save.
-            // False: the loop must end (`tree_fail`, as at a capture point)
-            auto tree_think_tick = [&](const int32_t* toks, int64_t base, int cnt) -> bool {
-                if (!t_track) return true;
-                for (int i = 0; i < cnt; ++i)
-                    if ((int64_t) toks[i] == t_think_end) { t_seen = base + i; break; }
-                if (t_seen >= 0) {   // the thinking block closed: its capture now, and no more tracking
-                    t_track = false;
-                    tree_think_promote(consumed);
-                    return !tree_fail;
-                }
-                const int64_t here = base + cnt;
-                if (here - t_last < ckpt_tree_t_stride_env()) return true;
-                const Clock::time_point ts0 = Clock::now();
-                if (!gpu_sync_ok()) {
-                    t_track = false;
-                    tree_fail = !checkpoint_failure_is_survivable();
-                    if (!tree_fail) ckpt_why.clear();
-                    else ckpt_why = ": the GPU is unwell after the think ring's sync";
-                    return !tree_fail;
-                }
-                const double sync_ms = t_since(ts0);
-                ConvCheckpoint& slot = t_ring[t_ring_i];
-                const Clock::time_point tc0 = Clock::now();
-                if (!checkpoint_save(slot, ss, g)) {
-                    if (checkpoint_failure_is_survivable()) { t_last = here; return true; }   // a copy's memory trouble: the ring just misses a stride
-                    t_track = false;
-                    tree_fail = true;
-                    ckpt_why = ": the GPU is unwell after the think ring's copy";
-                    return false;
-                }
-                const double copy_ms = t_since(tc0);
-                ++t_snaps;
-                t_sync_ms += sync_ms;
-                t_copy_ms += copy_ms;
-                t_sync_ms_max = std::max(t_sync_ms_max, sync_ms);
-                t_copy_ms_max = std::max(t_copy_ms_max, copy_ms);
-                if (sync_ms + copy_ms > 50.0)   // a single snapshot must not stop the decode unnoticed
-                    std::fprintf(stderr, "strata serve: ckpt tree ring: the snapshot at %lld stopped the decode for %.1f ms "
-                                         "(sync %.1f, copy %.1f)\n", (long long) here, sync_ms + copy_ms, sync_ms, copy_ms);
-                t_ring_pos[t_ring_i] = here;
-                t_ring_i = (t_ring_i + 1) % t_slots;
-                t_last = here;
-                return true;
-            };
             // #4590: where the penalty window may start in `consumed` (see pen_prompt above): the end of the prompt without its
             // last token, which joins the window as the fed-back head `x`.
             size_t pen_gen0 = strata::kernels::penalty_window_from(consumed.size(), pen_prompt);
@@ -23680,8 +23541,6 @@ int main(int argc, char** argv) {
                     }
                     if (!V1(A).pl_commit_async(a + 1, err)) return die(err);
                     for (int i = 0; i <= a; ++i) consumed.push_back(A.tok[i]);
-                    if (!tree_think_tick(A.tok, (int64_t) consumed.size() - (a + 1), a + 1))
-                        return die(std::string("the think ring failed") + ckpt_why);
                     draft_offered += A.T - 1;
                     draft_accepted += a;
                     ++rounds;
@@ -24371,11 +24230,6 @@ int main(int argc, char** argv) {
                 }
                 // the window's first a + 1 tokens are in the session now (the last output is not: it is next x)
                 for (int i = 0; i <= a; ++i) consumed.push_back(window[(size_t) i]);
-                if (!tree_think_tick(window.data(), (int64_t) consumed.size() - (a + 1), a + 1)) {
-                    if (adapt_thr.joinable()) adapt_thr.join();
-                    std::printf("ERR %s\n", ("the think ring failed" + ckpt_why).c_str());
-                    return 1;
-                }
 #if defined(STRATA_HAVE_DFLASH2)
                 if (use_df2) df2.note_rows(window.data(), a + 1, p);
                 // --draft auto: the drafter this request does not use keeps up with the commit (its context / its K/V), so a later request can use it
@@ -24692,11 +24546,6 @@ int main(int argc, char** argv) {
                 if (ckpt_tree_on) {
                     tree_valid = nf_hit ? 0 : (int64_t) live.size();
                     if (req_ckpt) {
-                        if (t_track) {   // the reply ended inside the thinking block (a truncated answer): its capture, too
-                            t_seen = (int64_t) live.size();
-                            tree_think_promote(live);
-                            t_track = false;
-                        }
                         ckpt_tree_take(strata::core::CkptPoint::GenerationEnd, (int64_t) live.size(), live, live_imgs);
                     }
                 }
