@@ -329,6 +329,9 @@ private:
     /// a projection's weights for the draft layer's own pass: the Q4_0 copy under --mtp-q4, else the Q8_0 original
     const void* wq(const char* name, int& type) const;
     bool make_q4_dense(const std::vector<uint8_t>& blob, std::string& err);
+    /// --mtp-q4 proj/all after make_q4_dense: the copied Q8_0 tensors never reach dense_ - `blob` is repacked with the tensors
+    /// still read from dense_ and tensors_ says where
+    void drop_q4_dense(std::vector<uint8_t>& blob);
     bool make_q4_head(std::string& err);
     void record_top2(int j);
     std::vector<int32_t> top2_, dvocab_host_;

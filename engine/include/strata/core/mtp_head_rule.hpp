@@ -16,4 +16,12 @@ inline int64_t mtp_draft_head_row_cap(int64_t head_row_bytes, int64_t n_embd, bo
     return std::max(head_row_bytes, q4_row);
 }
 
+/// the bytes of one subset row the expert cache's sizing leaves for bind (MtpDrafter::bind_bytes): the buffer bind allocates
+/// (mtp_draft_head_row_cap) and, under --mtp-q4 with the head's row the wider one, the Q4_0 buffer make_q4_head writes beside
+/// it before the wider one is freed.  A head no wider than the Q4_0 row rewrites in place: the buffer alone.
+inline int64_t mtp_draft_head_bind_row_bytes(int64_t head_row_bytes, int64_t n_embd, bool q4_head) {
+    const int64_t q4_row = (q4_head && n_embd > 0 && n_embd % 32 == 0) ? (n_embd / 32) * 18 : 0;
+    return mtp_draft_head_row_cap(head_row_bytes, n_embd, q4_head) + (q4_row > 0 && q4_row < head_row_bytes ? q4_row : 0);
+}
+
 }  // namespace strata::core

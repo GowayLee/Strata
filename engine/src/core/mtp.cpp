@@ -230,7 +230,7 @@ MtpDrafter::~MtpDrafter() {
     for (auto& e : prefill_exec_) if (e) cudaGraphExecDestroy(e);
     for (auto& e : prefill_dev_exec_) if (e) cudaGraphExecDestroy(e);
     if (pf_dev_) cudaFree(pf_dev_);
-    if (dense4_) cudaFree(dense4_);
+    if (owns_weights_ && dense4_) cudaFree(dense4_);   // a slot drafter's Q4_0 copies are its owner's (load, shared)
     for (auto& e : round_exec_) if (e) cudaGraphExecDestroy(e);
     for (auto& e : step_exec_) if (e) cudaGraphExecDestroy(e);
     for (auto& e : round_exec_c_) if (e) cudaGraphExecDestroy(e);
@@ -326,6 +326,29 @@ bool MtpDrafter::make_q4_dense(const std::vector<uint8_t>& blob, std::string& er
 #endif
 }
 
+// --mtp-q4 proj/all after make_q4_dense: every Q8_0 tensor it copied as Q4_0 is read from dense4_ alone (wq()), so its
+// original never reaches the device.  `blob` shrinks to the tensors still read from dense_ (the norms and the mixers),
+// packed in order at 256-byte boundaries, and tensors_ says where.  Without Q4_0 copies - or an index naming bytes the
+// file does not have - nothing changes.
+void MtpDrafter::drop_q4_dense(std::vector<uint8_t>& blob) {
+    if (dense4_ == nullptr || !owns_weights_) return;
+    std::vector<Tensor> kept;
+    kept.reserve(tensors_.size());
+    std::vector<uint8_t> packed;
+    for (const auto& t : tensors_) {
+        if (std::any_of(q4_off_.begin(), q4_off_.end(), [&t](const std::pair<std::string, uint64_t>& e) { return e.first == t.name; }))
+            continue;   // read from dense4_
+        Tensor k = t;
+        k.off = (packed.size() + 255) & ~(size_t) 255;
+        if (t.off + t.bytes > blob.size()) return;
+        packed.resize((size_t) (k.off + k.bytes));
+        std::memcpy(packed.data() + k.off, blob.data() + t.off, (size_t) t.bytes);
+        kept.push_back(k);
+    }
+    tensors_.swap(kept);
+    blob.swap(packed);
+}
+
 // --mtp-q4: the draft head's subset rows as Q4_0 (dequantized from the main head's format)
 bool MtpDrafter::make_q4_head(std::string& err) {
 #ifdef STRATA_MTP_Q4
@@ -339,8 +362,28 @@ bool MtpDrafter::make_q4_head(std::string& err) {
         if (!mtp_to_float(head_->type(), src.data() + (size_t) r * in_row, row.data(), N)) { err = "mtp: --mtp-q4 cannot read the head's format"; return false; }
         mtp_quant_q4_0(row.data(), dst.data() + (size_t) r * out_row, N);
     }
-    // the Q4_0 rows replace the subset in place (the buffer holds the wider of the two rows: bind, mtp_draft_head_row_cap)
-    if (cudaMemcpy(dhead_, dst.data(), dst.size(), cudaMemcpyHostToDevice) != cudaSuccess) { err = "mtp: writing the draft head"; return false; }
+    // The Q4_0 rows replace the subset: in place when the buffer was sized for them (the head's row the narrower one:
+    // bind, mtp_draft_head_row_cap), else in a buffer of their own width - a Q6_K or Q8_0 head's subset gives back the
+    // difference (bind_bytes priced the two beside each other).  A buffer that does not fit leaves the rows in place.
+    uint8_t* narrow = nullptr;
+    if (in_row > out_row && owns_draft_head_ && cudaMalloc((void**) &narrow, dst.size()) != cudaSuccess) {
+        (void) cudaGetLastError();
+        narrow = nullptr;
+    }
+    if (cudaMemcpy(narrow != nullptr ? narrow : dhead_, dst.data(), dst.size(), cudaMemcpyHostToDevice) != cudaSuccess) {
+        if (narrow != nullptr) cudaFree(narrow);
+        err = "mtp: writing the draft head";
+        return false;
+    }
+    if (narrow != nullptr) {
+        cudaFree(dhead_);
+        dhead_ = narrow;
+        vram_ -= src.size();   // the gathered rows' buffer: the head's own (wider) row x the subset
+        vram_ += dst.size();
+        std::fprintf(stderr, "strata mtp: --mtp-q4: the subset's Q4_0 rows sit in a buffer of their own width (%.1f MiB; "
+                             "the gathered rows' %.1f MiB given back)\n",
+                     (double) dst.size() / 1048576.0, (double) src.size() / 1048576.0);
+    }
     dhead_type_ = GGML_Q4_0;
     std::fprintf(stderr, "strata mtp: --mtp-q4: draft head over %lld tokens as Q4_0 (%.1f MiB read per step, was %.1f)\n",
                  (long long) n_dvocab_, (double) dst.size() / 1048576.0, (double) src.size() / 1048576.0);
@@ -377,6 +420,8 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
             return false;
         }
         dense_ = shared->dense_;
+        dense4_ = shared->dense4_;   // the Q4_0 copies too (wq() reads them wherever they are): the owner's dense_ keeps no Q8_0 originals
+        q4_off_ = shared->q4_off_;
         experts_ = shared->experts_;
         native_experts_ = shared->native_experts_;
         expert_layout_ = shared->expert_layout_;
@@ -388,6 +433,7 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
     // Loader fix (0.1.15+loaderfix.2): the two reads below are the whole “drafter files” cost; reporting
     // them apart from the rest of the stage is what makes the next regression visible.
     const auto t_files = std::chrono::steady_clock::now();
+    uint64_t dense_file_bytes = 0, dense_alloc_bytes = 0;   // dense.bin as read / as left in dense_ (the line at the end says both)
     // ---- the index and the dense weights
     if (shared == nullptr) {
         std::ifstream idx(rt_dir + "/dense.txt");
@@ -401,10 +447,14 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
             if (!is) { err = "mtp: malformed dense.txt line: " + line; return false; }
             tensors_.push_back(t);
         }
-        uint64_t dense_trim = 0;
-        if (strata::core::halo_q4_active()) {
-            // MtpDrafter reads token_embd.weight and output.weight from the main model's WeightTable/NativeHead,
-            // never from dense.bin: skip any unused tail copies to save ~1,037 MiB of VRAM/MALL and load time.
+        uint64_t dense_trim = 0, dense_file_end = 0;
+        (void) file_size_bytes(rt_dir + "/dense.bin", dense_file_end);
+        // MtpDrafter reads token_embd.weight and output.weight from the main model's WeightTable/NativeHead,
+        // never from dense.bin: skip any unused tail copies to save ~1,037 MiB of VRAM/MALL and load time.
+        // On every build, not the Strix Halo switch alone (0.2.29 gated it there): wq() names the nine projections and
+        // nothing else reads a q8_0 tensor of dense.bin, so the Qwen4 rt package's tail copies (2 x 515 MiB) were read,
+        // uploaded and, under --mtp-q4, requantized for nothing.
+        {
             uint64_t used_end = 0;
             bool has_unused_tail = false;
             for (const auto& t : tensors_) {
@@ -429,6 +479,18 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
         }
         std::vector<uint8_t> blob;
         if (!read_file(rt_dir + "/dense.bin", blob, dense_trim)) { err = "mtp: cannot read dense.bin"; return false; }
+        dense_file_bytes = blob.size();
+        if (dense_trim > 0)
+            std::fprintf(stderr, "strata mtp: dense.bin: the unused tail copies of token_embd.weight and output.weight stay on disk "
+                                 "(%.1f of %.1f MiB read: the drafter reads both from the main model)\n",
+                         (double) dense_file_bytes / 1048576.0, (double) dense_file_end / 1048576.0);
+        if (q4_ && !make_q4_dense(blob, err)) return false;   // quantized from the host copy: before dense_ is sized
+        drop_q4_dense(blob);
+        if (dense4_ != nullptr && blob.size() < dense_file_bytes)
+            std::fprintf(stderr, "strata mtp: --mtp-q4: the Q8_0 originals of the %zu copied tensors stay out of dense_ "
+                                 "(%.1f of the %.1f MiB read)\n",
+                         q4_off_.size(), (double) (dense_file_bytes - blob.size()) / 1048576.0,
+                         (double) dense_file_bytes / 1048576.0);
         const cudaError_t alloc = cudaMalloc((void**) &dense_, blob.size());
         if (alloc != cudaSuccess) {
             size_t free_bytes = 0, total_bytes = 0;
@@ -440,7 +502,7 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
         }
         cudaMemcpy(dense_, blob.data(), blob.size(), cudaMemcpyHostToDevice);
         vram_ += blob.size();
-        if (q4_ && !make_q4_dense(blob, err)) return false;
+        dense_alloc_bytes = blob.size();
     }
     // ---- the 512 routed experts, one blob each (legacy S2 Q2_0 unless rt_dir/experts.txt declares native GGUF)
     if (shared == nullptr) {
@@ -521,7 +583,10 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
     const char* required[] = {"fc_embedding.weight", "fc_hidden.weight", "self_attn.q_proj.weight", "self_attn.k_proj.weight",
                               "self_attn.v_proj.weight", "self_attn.o_proj.weight", "mlp.shared_expert.gate_proj.weight",
                               "mlp.shared_expert.up_proj.weight", "mlp.shared_expert.down_proj.weight"};
-    for (const char* n : required) if (!q8(n)) { err = std::string("mtp: ") + n + " is missing (q8_0)"; return false; }
+    for (const char* n : required) {   // the Q4_0 copy where --mtp-q4 made one: drop_q4_dense took its Q8_0 original out of dense_
+        int type = 0;
+        if (!wq(n, type)) { err = std::string("mtp: ") + n + " is missing (q8_0)"; return false; }
+    }
     // STRATA_MTP_Q8_SM60=1: the projections on the Pascal GEMV (--batch's shared drafters read the same pointers), as
     // packed copies like the main model's: the prompt path's draft_kv reads four of them in the GGUF layout (MMQ);
     // --mtp-q4 reads its Q4_0 copies instead
@@ -730,8 +795,8 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
             : std::string("Q2_0 S2");
         std::fprintf(stderr, "strata mtp: draft layer loaded (%s), %.0f MiB of VRAM (experts %.0f, dense %.0f), files read in %.2f s (%.0f MiB/s)\n",
                      fmt_desc.c_str(), (double) vram_ / 1048576.0, exp_bytes_d / 1048576.0,
-                     (double) tensors_.back().off / 1048576.0, files_s,
-                     files_s > 0 ? (exp_bytes_d + (double) tensors_.back().off) / 1048576.0 / files_s : 0.0);
+                     (double) dense_alloc_bytes / 1048576.0, files_s,
+                     files_s > 0 ? (exp_bytes_d + (double) dense_file_bytes) / 1048576.0 / files_s : 0.0);
     }
     return true;
 }
@@ -825,7 +890,13 @@ uint64_t MtpDrafter::bind_bytes(uint64_t head_row_bytes, int64_t n_vocab) const 
             std::fseek(f, 0, SEEK_END);
             const long size = std::ftell(f);
             std::fclose(f);
-            if (size >= 4 && size % 4 == 0) bytes += (uint64_t) (size / 4) * head_row_bytes + (uint64_t) size;
+            // the buffer bind allocates (the wider of the two rows), and under --mtp-q4 with the head's row the wider one the Q4_0
+            // buffer make_q4_head writes beside it before the wider one is freed: mtp_draft_head_bind_row_bytes
+            if (size >= 4 && size % 4 == 0)
+                bytes += (uint64_t) (size / 4) *
+                             (uint64_t) (g_ != nullptr ? strata::core::mtp_draft_head_bind_row_bytes((int64_t) head_row_bytes, g_->n_embd, q4_head_)
+                                                       : (int64_t) head_row_bytes) +
+                         (uint64_t) size;
         }
     }
     // coupled draft sampling (STRATA_SPEC_COUPLED=1 only): an upper bound - the id -> subset map, the penalty ring,
