@@ -100,6 +100,14 @@ class Args(unittest.TestCase):
         args = ["--native", self.with_model(1), "--prompt-cache", "6", "--conversation-cache-slots", "2"]
         self.assertEqual(C.args_with_budget(args, ram=self.BIG)[-2], "--conversation-cache-mib")      # (other values do not stop it)
 
+    def test_the_checkpoint_tree_is_the_cache(self):
+        # our fork: --ckpt-tree-mib N is the conversation cache's budget itself (docs/CKPT_TREE.md) - nothing is added to it;
+        # --ckpt-tree-mib 0 is the tree off, and the start is the upstream one's again
+        on = ["--native", self.with_model(1), "--ckpt-tree-mib", "16384"]
+        self.assertIs(C.args_with_budget(on, ram=self.BIG), on)
+        off = ["--native", self.with_model(1), "--ckpt-tree-mib", "0"]
+        self.assertEqual(C.args_with_budget(off, ram=self.BIG)[-2], "--conversation-cache-mib")
+
     def test_the_switch_in_the_environment(self):
         args = ["--native", self.with_model(1)]
         with mock.patch.dict("os.environ", {"STRATA_NO_AUTO_CONVERSATION_CACHE": "1"}):

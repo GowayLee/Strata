@@ -228,6 +228,12 @@ if(STRATA_BUILD_CONVERSATION_TESTS)
   target_include_directories(ckpt_tree_test PRIVATE include)
   target_compile_features(ckpt_tree_test PRIVATE cxx_std_20)
   add_test(NAME ckpt_tree_test COMMAND ckpt_tree_test)
+  # ckpt-tree v2's serve side on a fake host (header-only): the arrivals, the mounts, the captures and their skips, the
+  # batch slots' contexts
+  add_executable(ckpt_tree_serve_test src/program/ckpt_tree_serve_test.cpp)
+  target_include_directories(ckpt_tree_serve_test PRIVATE include)
+  target_compile_features(ckpt_tree_serve_test PRIVATE cxx_std_20)
+  add_test(NAME ckpt_tree_serve_test COMMAND ckpt_tree_serve_test)
   add_executable(conversation_split_failure_test src/core/conversation_split_failure_test.cpp)
   target_include_directories(conversation_split_failure_test PRIVATE include)
   add_test(NAME conversation_split_failure_test COMMAND conversation_split_failure_test)

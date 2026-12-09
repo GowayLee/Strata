@@ -62,8 +62,10 @@ def model_mib(args: list) -> float:
 
 def wanted(args: list) -> bool:
     """False when the person set the cache themselves or turned conversation parking off (`--conversation-cache-mib`, `--prompt-cache 0`,
-    `--conversation-cache-slots 0`): such a start is not touched."""
-    if "--conversation-cache-mib" in args:
+    `--conversation-cache-slots 0`): such a start is not touched.  Our fork: `--ckpt-tree-mib N` (N > 0) is the checkpoint tree, which
+    is the conversation cache there and is not read through this flag (docs/CKPT_TREE.md)."""
+    tree = _value(list(args), "--ckpt-tree-mib")
+    if "--conversation-cache-mib" in args or (tree is not None and tree.strip() not in ("0", "")):
         return False
     for flag in ("--prompt-cache", "--conversation-cache-slots"):
         value = _value(args, flag)

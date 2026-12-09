@@ -10612,5 +10612,12 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     return exit_code
 
 
+# our fork: the checkpoint tree (the engine's --ckpt-tree-mib, docs/CKPT_TREE.md) hangs on the four places
+# serve/ckpt_tree_metrics.py names - the conversation cache card's log reader, the Prometheus text, the service's
+# tokenizer and the engine's generate.  Here at the module's end, where the classes it patches exist; our launcher does
+# the same for an installed package whose files stay upstream's.
+from serve import ckpt_tree_metrics as _ckpt_tree_metrics  # noqa: E402
+_ckpt_tree_metrics.install(sys.modules[__name__])
+
 if __name__ == "__main__":
     sys.exit(main())

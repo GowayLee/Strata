@@ -406,7 +406,7 @@ function render(m) {
   modelButton(live);
   if (!modelOp && !localLoad && live.queued > 0) setPill("queued", tr("pill.queued", "{n} queued", {n: live.queued}));
   if (tab === "monitor") renderMonitor(live, hw, st, eng, h, last, m.requests || [], m.totals, m.requests_kept);
-  if (tab === "monitor") renderConvCache(m.conversation_cache);
+  if (tab === "monitor") renderConvCache(m.conversation_cache, m.requests);
   if (tab === "about") renderAbout(eng, hw, st);
 }
 
@@ -417,9 +417,19 @@ function since(t) {
   const s = Math.max(0, Date.now() / 1000 - t);
   return s < 60 ? "just now" : s < 3600 ? `${fmt(s / 60)} min ago` : `${fmt(s / 3600, 1)} h ago`;
 }
-function renderConvCache(c) {
+function renderConvCache(c, reqs) {
   $("cc-card").hidden = !c;
   if (!c) return;                                  // an older server
+  // ckpt-tree: undo the tree-mode relabelling (the tree can go off between two renders), then branch
+  const cardTitle = $("cc-card").querySelector(".card-title");
+  if (cardTitle) cardTitle.textContent = "Conversation cache";
+  const treeEl = $("cc-tree");
+  if (treeEl) treeEl.hidden = true;
+  $("cc-card").classList.remove("is-tree");
+  $("cc-bars").hidden = false;
+  $("cc-facts").hidden = false;
+  $("cc-note").hidden = false;
+  if (c.tree && c.tree.on) { renderTreeCache(c, c.tree, reqs); return; }
   const pct = (a, b) => (b ? `${Math.min(100, (100 * a) / b)}%` : "0%");
   $("cc-bars").hidden = !c.enabled;
   if (c.enabled) {

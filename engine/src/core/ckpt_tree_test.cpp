@@ -614,6 +614,57 @@ void pruning_boundaries() {
     check(s.dropped == 6, "boundaries: six node states were handed over (" + std::to_string(s.dropped) + ")");
 }
 
+// §16, --batch: the last capture of another execution (a slot's request, set_others) is never pruned through while
+// it is the tree's, like the running request's own; once the slot gives its chat up its tail goes like any other's;
+// and a vertex that is made and leaves again is not left among the others (its pointer would be nowhere)
+void other_paths() {
+    Sim s;
+    const Seq sys = run(0, 100);
+    s.set_clock(0);
+    s.request(cat(sys, user_msg(), header()));
+    CkptVertex* root = s.capture(CkptPoint::Root, 100);
+    Seq seq1 = s.end(4);                          // 112
+    CkptVertex* g1 = s.tree.tip();
+    // a side path S2, whose request went on in a slot: its generation end is the slot's last capture
+    s.set_clock(100);
+    Seq s2 = cat(sys, run(400, 20), header());
+    s.request(s2);
+    s.capture(CkptPoint::PromptEnd, 120);
+    s2 = s.end(4);                                // 128
+    CkptVertex* const slot_tip = s.tree.tip();
+    // back to the main conversation: its path is the tree's own tip, the slot's is another execution's
+    s.set_clock(1800);
+    s.request(cat(seq1, run(112, 2), header()));
+    check(s.attach == g1 && s.tree.tip() == g1, "other paths: the main conversation mounts its generation end, and is the tip");
+    s.tree.set_others({slot_tip, nullptr});
+    const int64_t before = s.tree.bytes();
+    s.tree.set_budget(before - 1);
+    check(!s.tree.make_room(1, nullptr) && s.tree.bytes() == before, "other paths: with the slot's path kept nothing goes, though S2 is the worst tail");
+    check(slot_tip->has_state && slot_tip->kv != nullptr && s.holds(slot_tip, 100) && s.found(s2) != nullptr && s.found(s2)->pos == 120,
+          "other paths: the slot's path is whole");
+    // the slot gives its chat up: S2's tail goes first (idle 1700 s over 28 cells)
+    s.tree.set_others({});
+    std::vector<CkptTree::PruneInfo> tails;
+    check(s.tree.make_room(1, nullptr, [&](const CkptTree::PruneInfo& p) { tails.push_back(p); }) && tails.size() == 1 &&
+              tails[0].leaf_pos == 128 && tails[0].stop_pos == 100 && tails[0].cells == 28,
+          "other paths: once nothing holds it, the slot's tail goes, and it goes first");
+    check(s.found(s2) == root && g1->has_state, "other paths: the fork's node and the main conversation's path stay");
+    // a capture that is made and leaves again (the skip of a fresh vertex) is not left among the others: the tree
+    // drops it with the vertex.  (Under ASan a pointer left here is read by the next pruning.)
+    const Seq padded = cat(seq1, run(112, 18, 6000));
+    CkptVertex* const gone = s.tree.open(g1, 130, ckpt_path_hash(g1->path_hash, padded.data() + 112, 18));
+    check(gone != nullptr && !gone->has_state && gone->kv == nullptr, "other paths: a fresh vertex under the generation end");
+    s.tree.set_others({gone});
+    s.tree.close(gone);
+    s.tree.set_budget(s.tree.bytes() - 1);
+    check(!s.tree.make_room(1, nullptr), "other paths: the vertex that left is nobody's path: nothing else goes");
+    s.tree.set_others({});
+    s.tree.set_budget(s.tree.bytes());
+    s.tree.touch_path(nullptr);
+    s.tree.touch_path(g1);
+    check(g1->has_state && s.tree.tip() == g1 && root->has_state, "other paths: a use of a path is nothing to the tree's shape");
+}
+
 // §3.1: four kinds of capture, and the dump's point code of each (§12.6: the webui reads the number; the think end's 4
 // is gone with the think end and is not reused)
 void point_codes() {
@@ -828,6 +879,17 @@ void dumping() {
     for (const Rec& r : recs)
         idle_ok = idle_ok && r.idle >= 599.0 && r.idle <= 601.0;
     check(idle_ok, "dumping: idle counts from the tree's clock (600 s since the last touch)");
+    // --batch: the slots' tips (set_others) ride in the dump between `tip` and `n`, comma-separated, so the webui can
+    // light their paths as live too; with no slot holding a conversation the field is not there at all
+    s.tree.set_others({root});
+    check(s.tree.structure_dump().find(" others " + std::to_string(root_rec->id) + " n ") != std::string::npos,
+          "dumping: a batch slot's tip rides in the dump's others field");
+    s.tree.set_others({root, s.tree.tip()});
+    check(s.tree.structure_dump().find(" others " + std::to_string(root_rec->id) + ",") != std::string::npos,
+          "dumping: two slots' tips, comma-separated");
+    s.tree.set_others({});
+    check(s.tree.structure_dump().find(" others ") == std::string::npos,
+          "dumping: no slot holds a conversation: no others field");
 }
 }  // namespace
 
@@ -842,6 +904,7 @@ int main() {
     switch_and_return();
     pruning_order();
     pruning_boundaries();
+    other_paths();
     point_codes();
     pictures();
     hashes();

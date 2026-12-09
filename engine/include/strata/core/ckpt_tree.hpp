@@ -17,8 +17,9 @@
 // anything else - they are stops on the way up, not exemptions (§7).
 //
 // When the bytes go past the budget, paths lose their tails, the one first whose "idle time / rebuild cost" is
-// largest (§7); the path the running request is on is never cut.  CPU only: the copies to and from the device are the
-// caller's (generate.cpp's serve loop, through conversation_snapshot.hpp).
+// largest (§7); the path the running request is on is never cut, nor is the path of any other execution context's
+// last capture (a batch slot's request, set_others).  CPU only: the copies to and from the device are the caller's
+// (the serve loop's, through strata/program/ckpt_tree_serve.hpp and conversation_snapshot.hpp).
 #pragma once
 
 #include "strata/core/conversation_cache.hpp"
@@ -157,9 +158,20 @@ public:
     CkptVertex* root() { return root_.get(); }
     /// The current request's last capture: the next one goes under it, and its path is never pruned
     CkptVertex* tip() const { return tip_; }
+    /// The path through `v` was used (a slot's conversation went on): its idle time starts again
+    void touch_path(CkptVertex* v) {
+        if (v != nullptr) touch(v);
+    }
     void set_tip(CkptVertex* v) {
         tip_ = v;
         if (v != nullptr) touch(v);
+    }
+    /// The last captures of the other execution contexts (ckpt-tree v2 with --batch: each slot's request).  Their
+    /// paths are never pruned either: the sessions behind them still hold those conversations.  Nulls are ignored.
+    void set_others(const std::vector<CkptVertex*>& tips) {
+        others_.clear();
+        for (CkptVertex* v : tips)
+            if (v != nullptr) others_.push_back(v);
     }
     int64_t bytes() const { return used_; }
 
@@ -173,6 +185,8 @@ public:
     /// by k records `id par point pos flags bytes idle` — every vertex but the tree's own root, in DFS pre-order, with
     /// its parent's id (-1: the tree's own root), its capture point, its position, its flags (bit 0: the state is
     /// there), its K/V's bytes, and how long the path through it has been idle. The epoch anchors `now` to wall time.
+    /// Between `tip` and `n`, when a batch slot holds a conversation (set_others), an `others <id>,<id>,...` field:
+    /// those tips in the same numbering, so the webui lights their paths as live too — they are never pruned through.
     std::string structure_dump() const;
 
     /// The child of `parent` at `pos` whose tokens hash to `path_hash` and that was read with the same pictures below
@@ -261,6 +275,7 @@ private:
     std::unique_ptr<CkptVertex> root_;
     std::vector<CkptVertex*> verts_;   // every vertex but the root (find and the pruning walk them)
     CkptVertex* tip_ = nullptr;
+    std::vector<CkptVertex*> others_;   // the other execution contexts' tips (set_others): pruned through never
     int64_t budget_ = 0;
     int64_t used_ = 0;
     double read_rate_ = 4500.0;
@@ -292,8 +307,10 @@ inline CkptVertex* CkptTree::open(CkptVertex* parent, int64_t pos, uint64_t path
 
 inline void CkptTree::close(CkptVertex* v) {
     if (v == nullptr || v->parent == nullptr || v->has_state || v->kv || !v->children.empty()) return;
-    if (tip_ == v) tip_ = v->parent == root_.get() ? nullptr : v->parent;
-    auto& siblings = v->parent->children;
+        if (tip_ == v) tip_ = v->parent == root_.get() ? nullptr : v->parent;
+        for (size_t i = 0; i < others_.size(); ++i)
+            if (others_[i] == v) { others_.erase(others_.begin() + (std::ptrdiff_t) i); break; }
+        auto& siblings = v->parent->children;
     for (size_t i = 0; i < siblings.size(); ++i)
         if (siblings[i].get() == v) { siblings.erase(siblings.begin() + (std::ptrdiff_t) i); break; }
     for (size_t i = 0; i < verts_.size(); ++i)
@@ -392,7 +409,13 @@ inline std::string CkptTree::structure_dump() const {
     const double epoch = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
     std::ostringstream s;
     s << "structure v1 now " << std::fixed << std::setprecision(3) << epoch << " rate " << read_rate_
-      << " tip " << (tip_ != nullptr && id_of.count(tip_) ? id_of[tip_] : -1) << " n " << order.size();
+      << " tip " << (tip_ != nullptr && id_of.count(tip_) ? id_of[tip_] : -1);
+    if (!others_.empty()) {   // --batch: the slots' tips ride along, so the webui lights their paths as live too
+        s << " others ";
+        for (size_t i = 0; i < others_.size(); ++i)
+            s << (i ? "," : "") << (id_of.count(others_[i]) ? id_of[others_[i]] : -1);
+    }
+    s << " n " << order.size();
     s << std::setprecision(1);
     const Time t = now();
     for (const CkptVertex* v : order) {
@@ -417,6 +440,8 @@ inline bool CkptTree::prune_one(const std::function<void(const PruneInfo&)>* on_
     if (verts_.empty()) return false;
     std::vector<CkptVertex*> live_path;
     for (CkptVertex* a = tip_; a != nullptr; a = a->parent) live_path.push_back(a);
+    for (CkptVertex* o : others_)
+        for (CkptVertex* a = o; a != nullptr; a = a->parent) live_path.push_back(a);
     const auto on_live_path = [&](const CkptVertex* a) {
         return std::find(live_path.begin(), live_path.end(), a) != live_path.end();
     };
@@ -488,6 +513,7 @@ inline void CkptTree::clear_all() {
     verts_.clear();
     root_->children.clear();
     tip_ = nullptr;
+    others_.clear();
     used_ = 0;
 }
 
