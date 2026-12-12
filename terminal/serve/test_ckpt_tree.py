@@ -53,17 +53,91 @@ class TheEnginesLines(unittest.TestCase):
 
     def test_what_the_parser_counts(self):
         st = read_lines()
-        self.assertEqual(st["mounts"], {"session_end": 3, "node": 10, "nothing": 20})
-        self.assertEqual(st["captures"], {"root": 20, "prompt_end": 23, "generation_end": 18, "stopped": 1})
-        self.assertEqual((st["slot_captures"], st["captures_noop"]), (1, 1))
-        self.assertEqual((st["mounts_kv"], st["kv_tokens_moved"]), (7, 462))
-        self.assertEqual((st["skipped"], st["skipped_by"]), (4, {"budget": 2, "other": 2}))
-        self.assertEqual((st["prunes"], st["pruned_nodes"], st["pruned_tokens"]), (2, 3, 236))
-        self.assertEqual((st["cleared"], st["tool_turns"]), (14, 12))
-        self.assertEqual((st["mount_failures"], st["verifies"], st["differs"], st["stopped_reads"]), (2, 1, 2, 1))
+        self.assertEqual(st["mounts"], {"session_end": 8, "node": 21, "nothing": 41})
+        self.assertEqual(st["captures"], {"root": 41, "prompt_end": 51, "generation_end": 76, "stopped": 1})
+        self.assertEqual((st["slot_captures"], st["captures_noop"]), (2, 1))
+        self.assertEqual((st["mounts_kv"], st["kv_tokens_moved"]), (12, 802))
+        self.assertEqual((st["skipped"], st["skipped_by"]), (5, {"budget": 2, "other": 3}))
+        self.assertEqual((st["prunes"], st["pruned_nodes"], st["pruned_tokens"]), (5, 6, 300))
+        self.assertEqual((st["cleared"], st["tool_turns"]), (28, 24))
+        self.assertEqual((st["mount_failures"], st["verifies"], st["differs"], st["stopped_reads"]), (2, 5, 2, 1))
         self.assertEqual((st["vertices"], st["nodes"], st["bytes"]), (5, 4, 0))
         self.assertEqual((st["last_event"], st["last_tokens"]), ("captured", 66))
         self.assertIn("leaves no room", st["last_skipped"])
+
+    def test_the_pool_s_lines(self):
+        """Format 4: the images and the write-back.  The fixture's second startup line (the engine's test writes one without
+        the pool and one with it) is the state's; the mounts from an image are counted apart from the host tree's, and the
+        arena's figures are the last `the arena:` line's."""
+        st = read_lines()
+        self.assertEqual((st["images_mib"], st["mounts_image"], st["image_tokens"]), (4480, 4, 290))
+        self.assertEqual(st["pool"], {"made": 24, "grown": 1, "evicted": 2, "gone": 1, "refused": 4, "failed": 1, "declined": 2,
+                                      "last_refused": "the pool's 0 MiB are taken", "last_declined": "the image does not hold these cells"})
+        self.assertEqual((st["staged"], st["writeback_failed"]), (87, 2))
+        self.assertEqual(st["mounts_kv"] + st["mounts_image"], 16)          # every mount that moved K/V is one or the other
+        arena = st["arena"]
+        self.assertEqual((arena["resident_mib"], arena["live_mib"], arena["segment_hits"], arena["segments"]),
+                         (16000, 11000, 700, 702))
+        self.assertEqual((arena["staged"], arena["mib"], arena["s"], arena["flushes"], arena["wait_ms"]), (40, 900, 0.21, 3, 12))
+        self.assertEqual(st["pool_live"], {"images": 1, "mib": 2, "budget_mib": 4})   # the figures ride along when there are images
+        # the startup line (format 5): the three budgets named, the flag echoed
+        st = read_lines("strata serve: ckpt tree: on, tree 16384 MiB, images 4480 MiB, state ring 6 slots (--ckpt 16384:4480:6); "
+                        "log format 5; a tool result is a round of tool or user turns with a tool turn in it (the tokenizer's "
+                        "ids 13766 and 846); the chain of checkpoints and the parked conversations are off\n")
+        self.assertEqual((st["budget_mib"], st["images_mib"], st["ring_slots"], st["spec"], st["tool_roles"], st["unclaimed"]),
+                         (16384, 4480, 6, "16384:4480:6", [13766], 0))
+        # a format-4 startup line (an older log) still reads
+        st = read_lines("strata serve: ckpt tree: on, 16384 MiB of host RAM (--ckpt-tree-mib); log format 4; a tool result is "
+                        "a round of tool or user turns with a tool turn in it (the tokenizer's ids 13766, STRATA_CKPT_TREE_TOOL_ROLES, "
+                        "and 846, STRATA_CKPT_TREE_USER_ROLES); the chain of checkpoints and the parked conversations are off\n")
+        self.assertEqual((st["images_mib"], st["ring_slots"], st["log_format"], st["unclaimed"]), (None, None, 4, 0))
+        st = read_lines("strata serve: ckpt tree: the arena: 16000 MiB resident, 11000 MiB in the tree's branches, 700 of 702 "
+                        "segments out of it; the write-back: 40 branches, 900 MiB copied in 0.21 s, 3 flushes waited 12 ms in all; "
+                        "the pool: 2 images, 4108 of 4480 MiB on the card\n")
+        self.assertEqual((st["unclaimed"], st["pool_live"]["mib"], st["pool_live"]["budget_mib"]), (0, 4108, 4480))
+
+    def test_the_engines_own_lines(self):
+        """The lines generate.cpp writes itself (not the serve module's): the arena at the engine's start, its figures
+        with the pool off, and the two ways the pool is not there."""
+        own = ("strata serve: ckpt tree: the arena: 16384 MiB reserved on the card's NUMA node, no transparent huge pages\n"
+               "strata serve: ckpt tree: no images (4480 MiB asked): conversation snapshot: a session whose "
+               "K/V is streamed from the host has no images\n")
+        st = read_lines(own)
+        self.assertEqual((st["unclaimed"], st["pool"]["last_refused"]), (0, "conversation snapshot: a session whose K/V is streamed "
+                                                                         "from the host has no images"))
+        self.assertEqual(st["arena"], {"reserved_mib": 16384, "where": "on the card's NUMA node"})
+        for where, said in ((" on the engine's own node (the card's was refused)", "on the engine's own node (the card's was refused)"),
+                            (", the node not known", "the node not known")):
+            st = read_lines("strata serve: ckpt tree: the arena: 16384 MiB reserved%s, no transparent huge pages\n" % where)
+            self.assertEqual((st["unclaimed"], st["arena"]["where"]), (0, said))
+        for off in ("off: the tree's segments come from the heap", "off (--ckpt-tree-arena none)"):
+            st = read_lines("strata serve: ckpt tree: the arena: %s\n" % off)
+            self.assertEqual((st["unclaimed"], st["arena"]), (0, {"off": True}))
+        # the write-back's thread failed a copy: the engine says why, once
+        st = read_lines("strata serve: ckpt tree: a branch's write-back failed (the copy did not go)\n")
+        self.assertEqual((st["unclaimed"], st["writeback_failed"]), (0, 1))
+        self.assertEqual(st["pool"]["last_refused"], "the write-back: the copy did not go")
+        # the write-back would not take a branch: a line says why, and the capture went the host tree's way
+        st = read_lines("strata serve: ckpt tree: the write-back declines the branch of the capture at 70 (conversation snapshot: "
+                        "the image does not hold cells [0, 70)): it is copied out as before\n")
+        self.assertEqual((st["unclaimed"], st["pool"]["declined"]), (0, 1))
+        self.assertEqual(st["pool"]["last_declined"], "conversation snapshot: the image does not hold cells [0, 70)")
+
+    def test_a_capture_s_steps(self):
+        """Format 4: a capture's line says what its time was made of, and whether the write-back took the branch.  A line
+        of a format before 4 (the whole time alone) is read all the same."""
+        st = read_lines("strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 15.5 ms: "
+                        "sync 1.5, state 0.6, K/V 12.3, image 1.1; the branch's K/V is written back in the background; "
+                        "tree: 3 vertices, 3 nodes, 0 MiB\n"
+                        "strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 9.0 ms: sync 0.5, "
+                        "state 0.5, K/V 8.0; tree: 1 vertices, 1 nodes, 0 MiB\n"
+                        "strata serve: ckpt tree: captured the generation end at 70 (no new K/V (it was there)) in 0.1 ms; "
+                        "tree: 3 vertices, 3 nodes, 0 MiB\n")
+        self.assertEqual(st["unclaimed"], 0, st["last_unclaimed"])
+        c = st["capture_ms"]
+        self.assertEqual((c["sum"], c["max"]), (24.6, 15.5))
+        self.assertEqual((c["sync"], c["state"], c["kv"], c["image"]), (2.0, 1.1, 20.3, 1.1))
+        self.assertEqual((st["staged"], st["captures_noop"], st["capture_ms_last"]), (1, 1, 0.1))
 
     def test_a_single_branch_mount_is_read(self):
         """A mount whose K/V came through one branch reads `from 1 branch` (singular), two or more `from N branches`;
@@ -119,17 +193,17 @@ class TheEnginesLines(unittest.TestCase):
             self.assertEqual({k: v for k, v in whole.items() if k != "last_at"},
                              {k: v for k, v in read_lines().items() if k != "last_at"})
             again = tree.poll(str(log), whole["structure"]["at"])           # another run of the engine: its tree starts empty
-            self.assertEqual((again["on"], again["captures"]["root"]), (True, 20))
+            self.assertEqual((again["on"], again["captures"]["root"]), (True, 41))
             self.assertEqual(tree.poll("", 0), again)                       # no log: the state stays
 
     def test_a_line_the_parser_does_not_know_is_counted(self):
         st = read_lines(LINES + "strata serve: ckpt tree: the thing a newer engine does (7 things)\n"
                         "strata serve: ckpt tree (slot 1): and another, from a slot\n")
         self.assertEqual((st["unclaimed"], st["last_unclaimed"]), (2, "and another, from a slot"))
-        self.assertEqual(st["captures"]["root"], 20)                        # the lines around them are read all the same
+        self.assertEqual(st["captures"]["root"], 41)                        # the lines around them are read all the same
 
     def test_an_engine_with_a_newer_format_is_said_so_once(self):
-        newer = LINES.replace("log format %d" % ckpt_tree_metrics.KNOWN_FORMAT, "log format 9", 1)
+        newer = LINES.replace("log format %d" % ckpt_tree_metrics.KNOWN_FORMAT, "log format 9")   # (the fixture has two startup lines)
         self.assertNotEqual(newer, LINES)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):                               # the note goes to the server's output
@@ -328,11 +402,14 @@ class OnTheServeLayer(unittest.TestCase):
         text = self.get("/metrics/prometheus").decode("utf-8")
         self.assertIn("# TYPE strata:ckpt_tree_on gauge\nstrata:ckpt_tree_on 1\n", text)
         self.assertIn("strata:ckpt_tree_log_format %d\n" % ckpt_tree_metrics.KNOWN_FORMAT, text)
-        self.assertIn('strata:ckpt_tree_captures_total{point="root"} 20\n', text)
-        self.assertIn('strata:ckpt_tree_mounts_total{kind="node"} 10\n', text)
-        self.assertIn("strata:ckpt_tree_slot_captures_total 1\n", text)
+        self.assertIn('strata:ckpt_tree_captures_total{point="root"} 41\n', text)
+        self.assertIn('strata:ckpt_tree_mounts_total{kind="node"} 21\n', text)
+        self.assertIn("strata:ckpt_tree_slot_captures_total 2\n", text)
+        self.assertIn("strata:ckpt_tree_mounts_image_total 4\n", text)          # (each metric with its own HELP and TYPE)
+        self.assertIn("strata:ckpt_tree_writeback_staged_total 87\n", text)
+        self.assertIn('strata:ckpt_tree_images_total{what="made"} 24\n', text)
         self.assertIn("strata:ckpt_tree_budget_bytes 17179869184\n", text)
-        self.assertIn("--ckpt-tree-mib N", text)
+        self.assertIn("--ckpt HOST:IMAGES:RING", text)
 
     def test_the_tree_off_the_page_is_as_before(self):
         with tempfile.TemporaryDirectory() as d:

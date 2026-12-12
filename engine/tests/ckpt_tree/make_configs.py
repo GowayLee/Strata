@@ -3,12 +3,13 @@
 `strata launch` wrote): the model, the pack and the engine flags come from it, and only what the tests vary is changed
 here.  Running this again writes the same files.
 
-The engine's flag is --ckpt-tree-mib N (0, or absent: the tree is off, and the conversation cache is the upstream one).
+The engine's flag is --ckpt HOST[:IMAGES[:RING]] (0, or absent: the tree is off, and the conversation cache is the
+upstream one).
 A config with the tree carries that flag and neither --prompt-cache nor --conversation-cache-mib: the tree does not read
 them.  A config without it keeps what the base has.
 
 Written (<prefix>-<name>.json, the engine log beside it as <prefix>-<name>.engine.log):
-  test      the tree on, STRATA_CKPT_TREE_VERIFY=1 (after every mount the state and the K/V in the device are read back
+  test      the tree on, STRATA_CKPT_VERIFY=1 (after every mount the state and the K/V in the device are read back
             and compared with the tree's, byte for byte) - the regular regression (tree_regress.py --verify)
   xtest     the same in plain decode: no drafter (drafting off), `--spec 2 --suffix-draft 0 --lookup-max-t 0
             --lookup-chain 0`, STRATA_DETERMINISTIC=1 - the shape of every window is fixed, so two runs from the same
@@ -17,10 +18,10 @@ Written (<prefix>-<name>.json, the engine log beside it as <prefix>-<name>.engin
   xcore     the same in plain decode
   cold      --prompt-cache 0: every prompt read from token 0, a reference
   small     the tree with 400 MiB: the pruning and "no room for this capture" are forced out
-  batch     the tree with --batch 2 (STRATA_CKPT_TREE_VERIFY=1)
+  batch     the tree with --batch 2 (STRATA_CKPT_VERIFY=1)
   xbatch    the same in plain decode
   sbatch    --batch 2 with 400 MiB: the pruning runs while the slots hold their conversations
-  kvgrow    the tree with --kv-grow (STRATA_CKPT_TREE_VERIFY=1)
+  kvgrow    the tree with --kv-grow (STRATA_CKPT_VERIFY=1)
   xkvgrow   the same in plain decode
 The drafter the base config names is kept as it is outside plain decode (a deployment's drafts: what the regular run is
 about).
@@ -44,7 +45,7 @@ import json
 import os
 
 PLAIN = ["--spec", "2", "--suffix-draft", "0", "--lookup-max-t", "0", "--lookup-chain", "0"]
-TREE, PARK, CHAIN = "--ckpt-tree-mib", "--conversation-cache-mib", "--prompt-cache"
+TREE, PARK, CHAIN = "--ckpt", "--conversation-cache-mib", "--prompt-cache"
 ARG_KEYS = ("args", "args_written", "args_derived")   # the terminal writes the engine's flags down three times
 
 
@@ -108,7 +109,8 @@ def main():
     a = ap.parse_args()
     with open(a.base) as f:
         base = json.load(f)
-    budget = a.budget_mib or int(flag_value(base.get("args") or [], PARK) or flag_value(base.get("args") or [], TREE) or 16384)
+    tree_value = (flag_value(base.get("args") or [], TREE) or "").split(":")[0]   # the spec's HOST (the tree's budget)
+    budget = a.budget_mib or int(flag_value(base.get("args") or [], PARK) or tree_value or 16384)
     base["exe"] = a.exe or base["exe"]
     base["cwd"] = a.cwd or base["cwd"]
     if a.gpu is not None:
@@ -118,7 +120,7 @@ def main():
     base["host"] = "127.0.0.1"
     base["open_browser"] = False
     base = edit(base, lambda args: drop_flag(args, TREE))   # the base's own cache is the upstream one's here (park() says so)
-    base["env"] = {k: v for k, v in (base.get("env") or {}).items() if not k.startswith("STRATA_CKPT_TREE")}
+    base["env"] = {k: v for k, v in (base.get("env") or {}).items() if not k.startswith("STRATA_CKPT")}
     os.makedirs(a.out, exist_ok=True)
     with open(os.path.join(a.out, "instance.env"), "w") as f:
         for kv in a.set:
@@ -132,10 +134,13 @@ def main():
             json.dump(c, f, ensure_ascii=False, indent=1)
         print("wrote %s-%s.json" % (a.prefix, name))
 
-    def tree(c, mib=None):
-        """The tree on (`--ckpt-tree-mib`; the upstream cache's flags are not read and not written)."""
+    def tree(c, mib=None, spec=None):
+        """The tree on (`--ckpt`; the upstream cache's flags are not read and not written).  `spec`: the whole flag
+        (HOST:IMAGES:RING), for the configs that ask for images or a state ring."""
         c = edit(c, lambda args: set_flag(drop_flag(drop_flag(args, PARK), CHAIN), TREE, mib or budget))
-        c["env"] = dict(c.get("env") or {}, STRATA_CKPT_TREE_VERIFY="1")
+        if spec is not None:
+            c = edit(c, lambda args: set_flag(args, TREE, spec))
+        c["env"] = dict(c.get("env") or {}, STRATA_CKPT_VERIFY="1")
         return c
 
     def park(c):
@@ -159,6 +164,8 @@ def main():
     write("xcore", exact(core))
     write("cold", edit(core, lambda args: set_flag(args, CHAIN, 0)))
     write("small", tree(base, 400))
+    write("ring", tree(base, spec="%d:0:6" % budget))          # the state ring through the flag, no images
+    write("stage", tree(base, spec="%d:4480:6" % budget))      # the production's whole shape: images and the ring
     write("batch", edit(test, lambda args: set_flag(args, "--batch", a.batch)))
     write("xbatch", exact(edit(test, lambda args: set_flag(args, "--batch", a.batch))))
     write("sbatch", tree(edit(base, lambda args: set_flag(args, "--batch", a.batch)), 400))

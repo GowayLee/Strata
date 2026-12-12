@@ -240,6 +240,7 @@ function cctStatsShell() {
         <div class="cct-cell" data-tip="time the most recent mount took" data-tip-title="last mount"><span>last mount</span><b id="cct-mnt-last">–</b></div>
         <div class="cct-cell" data-tip="slowest mount so far" data-tip-title="slowest mount"><span>slowest</span><b id="cct-mnt-max">–</b></div>
       </div>
+      <div class="cct-sub" id="cct-mnt-stage"></div>
     </section>
     <section class="cct-mod">
       <div class="cct-mod-h"><span>Tree</span><span class="cct-mod-n" id="cct-tree-ratio">–</span></div>
@@ -315,6 +316,21 @@ function cctStats(el, c, t, reqs) {
   set("cct-mnt-kvn", fmt(t.mounts_kv || 0));
   set("cct-mnt-last", `${fmt(t.mount_ms_last)} ms`);
   set("cct-mnt-max", `${fmt(t.mount_ms_max)} ms`);
+  // 12-12: the staging area.  A mount may take its K/V from an image of the pool on the card (device to device) instead of
+  // the host tree's branches — the cells above count the host's alone — so the images are said in one line under them,
+  // and only while the engine has a pool of images (its budget comes of the startup line)
+  const stage = $("cct-mnt-stage");
+  if (stage) {
+    const live = t.pool_live, poolBudget = (t.images_mib || 0) * 1048576;
+    const amt = b => (b >= 1073741824 ? `${gb(b)} GB` : `${(b / 1048576).toFixed(1)} MB`);
+    const said = [];
+    if (t.mounts_image) said.push(`${fmt(t.mounts_image)} from an image${t.image_tokens ? ` · ${cctM(t.image_tokens)}` : ""}`);
+    // (what the pool holds now comes with the engine's figures, every 32 captures: until the first of them, only its budget is known)
+    if (poolBudget) said.push(live
+      ? `pool ${amt(live.mib * 1048576)} / ${amt(poolBudget)} on the card${live.images ? ` · ${fmt(live.images)} image${live.images === 1 ? "" : "s"}` : ""}`
+      : `pool up to ${amt(poolBudget)} on the card`);
+    stage.textContent = said.join("  ·  ");
+  }
   // tree size in the header (state / vertices), the rest as counters with hover explanations
   const ratio = $("cct-tree-ratio");
   if (ratio) {

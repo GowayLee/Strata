@@ -7,14 +7,15 @@
 // request's last one.  (The think end was a fifth from 2026-12-07 evening to 2026-12-08 afternoon, §13: the write-back
 // mismatch it was built for does not happen at a thinking block's end.)
 //
-// A node may be a BOUNDARY (§2, §4): it says a user's message mounts here, and only two kinds of node can be one -
-// the root (born one) and a generation end (the next request's verdict makes it one).  The plain nodes
-// above the node the request attaches to are cleared when it arrives, and so are those of the plain segment right
-// below it: the captures the request before left under it that this one did not come back through (their state goes,
-// the vertex and its K/V stay, so every path from the root stays K/V-complete).  A prompt end or a stopped position
-// is never a boundary: each lives for one request past its own, which is what discarding a generation and resuming
-// after a stop need (§9).  There is no count cap: the budget is the only bound, and pruning scores boundaries like
-// anything else - they are stops on the way up, not exemptions (§7).
+// A node may be a BOUNDARY (§2, §4): it says a user's message mounts here, and three kinds of node can be one - the
+// root (born one), a generation end and a prompt end (the next request's verdict makes the last two ones; the prompt
+// end was added on 2026-12-11, §13: a user's message behind a write-back seam mounts it, and the edit of that message
+// has to mount it again).  The plain nodes above the node the request attaches to are cleared when it arrives, and so
+// are those of the plain segment right below it: the captures the request before left under it that this one did not
+// come back through (their state goes, the vertex and its K/V stay, so every path from the root stays K/V-complete).
+// A stopped position is never a boundary: it lives for one request past its own, which is what resuming after a stop
+// needs (§9).  There is no count cap: the budget is the only bound, and pruning scores boundaries like anything else -
+// they are stops on the way up, not exemptions (§7).
 //
 // When the bytes go past the budget, paths lose their tails, the one first whose "idle time / rebuild cost" is
 // largest (§7); the path the running request is on is never cut, nor is the path of any other execution context's
@@ -100,7 +101,7 @@ struct CkptVertex {
     uint64_t img_sig = 0;          ///< of the pictures below `pos` (ckpt_img_sig; 0: none): the cells are theirs as
                                    ///< much as the tokens'
     CkptPoint point = CkptPoint::PromptEnd;   ///< the capture that last gave this vertex its state (§12.6's dump reads it)
-    bool boundary = false;         ///< a user's message mounts here (§2: root and generation end only)
+    bool boundary = false;         ///< a user's message mounts here (§2: root, generation end and prompt end since 2026-12-11)
     bool has_state = false;
     bool cvec = true;              ///< the control vector the state and the K/V were read with
     uint64_t loop_key = 0;         ///< the loop mode they were read with
@@ -230,7 +231,9 @@ public:
     /// §4, a request arrives at `n` (nullptr: there is no node at its attach position): the plain nodes above it are
     /// cleared, and those of the plain segment below it too, unless `n` is a root capture (every conversation hangs
     /// under one); and it becomes a boundary when the request goes on from it with something that is not a tool
-    /// result (`tool_turn` is the caller's verdict, ckpt_tree_last_round_tool), and it is a generation end.
+    /// result (`tool_turn` is the caller's verdict, ckpt_tree_last_round_tool) and it is a generation end or a prompt
+    /// end (2026-12-11: a user's message behind a seam mounts the prompt end, and the edit of that message mounts it
+    /// again; the prompt end used to live one request only, which lost the second edit - see §4).
     /// The tree does not read the tokens.
     void on_request(CkptVertex* n, bool continues_after, bool tool_turn);
 
@@ -256,8 +259,19 @@ public:
     /// Every vertex and node goes (#879: the non-finite logits may sit in any of them)
     void clear_all();
 
+    /// Whether `v` is a vertex of the tree.  False for one that a pruning or a flush let go of: its address is compared
+    /// here, never read (what kept it - an image of the path, the serve module - lets go of it in its turn).
+    bool holds(const CkptVertex* v) const {
+        return v != nullptr && std::find(verts_.begin(), verts_.end(), v) != verts_.end();
+    }
+    /// Runs right before a pruning or a flush releases a branch's K/V: a branch whose bytes are still on their way
+    /// into the host tree (the serve module's write-back) is waited for there, and nothing frees them under the write.
+    void set_before_kv_free(std::function<void()> before_kv_free) { before_kv_free_ = std::move(before_kv_free); }
+
 private:
     Time now() const { return fake_now_ ? now_ : std::chrono::steady_clock::now(); }
+    /// A branch's K/V is about to be released
+    void kv_goes() { if (before_kv_free_) before_kv_free_(); }
     void touch(CkptVertex* v) {
         const Time t = now();
         for (CkptVertex* a = v; a != nullptr; a = a->parent) a->used = t;
@@ -280,6 +294,7 @@ private:
     int64_t used_ = 0;
     double read_rate_ = 4500.0;
     Drop drop_;
+    std::function<void()> before_kv_free_;
     Time now_{};
     bool fake_now_ = false;
 };
@@ -364,7 +379,11 @@ inline void CkptTree::on_request(CkptVertex* n, bool continues_after, bool tool_
     // the request before left its captures under `n` (a prompt end, a generation end, a stop) and this one mounts
     // `n` without coming back through them: they are below the mount, not above it
     if (n->point != CkptPoint::Root) clear_segment_below(n);
-    if (continues_after && !tool_turn && n->point == CkptPoint::GenerationEnd) n->boundary = true;
+    // (§4; a prompt end is a boundary's kind too since 2026-12-11: a user's message behind a write-back seam mounts
+    // the prompt end, and editing that message again has to mount it again - production lost the second edit)
+    if (continues_after && !tool_turn &&
+        (n->point == CkptPoint::GenerationEnd || n->point == CkptPoint::PromptEnd))
+        n->boundary = true;
     touch(n);
 }
 
@@ -492,6 +511,8 @@ inline int64_t CkptTree::prune(CkptVertex* leaf, CkptVertex* stop) {
     int64_t freed = 0;
     std::vector<CkptVertex*> gone;
     for (CkptVertex* a = leaf; a != nullptr && a != stop && a->parent != nullptr; a = a->parent) gone.push_back(a);
+    for (CkptVertex* a : gone)
+        if (a->kv != nullptr) { kv_goes(); break; }   // (the branches are released below: what writes them has landed)
     for (CkptVertex* a : gone) {
         if (a->has_state) freed += (int64_t) a->state.bytes();
         clear(a);
@@ -506,6 +527,8 @@ inline int64_t CkptTree::prune(CkptVertex* leaf, CkptVertex* stop) {
 }
 
 inline void CkptTree::clear_all() {
+    for (CkptVertex* v : verts_)
+        if (v->kv != nullptr) { kv_goes(); break; }
     for (CkptVertex* v : verts_) {
         clear(v);
         if (v->kv) { used_ -= (int64_t) v->kv->bytes(); v->kv.reset(); }

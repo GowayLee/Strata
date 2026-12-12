@@ -212,10 +212,17 @@ void ckpt_test_point(int point) {
 struct VramSlot { void* p = nullptr; size_t n = 0; uint64_t tag = 0, used = 0; int dev = -1; };
 struct VramSlots { std::vector<VramSlot> s; uint64_t clock = 0, next_tag = 0; };
 VramSlots& vram_slots() { static VramSlots v; return v; }
-int vram_slots_n() {
-    static const int n = [] { const char* v = std::getenv("STRATA_CKPT_VRAM_SLOTS"); return v ? std::max(0, std::min(16, std::atoi(v))) : 0; }();
+// STRATA_CKPT_VRAM_SLOTS is the default; the engine's `--ckpt HOST:IMAGES:RING` overrides it once at startup
+// (vram_slots_set, before any capture could ask for a slot), and its RING absent leaves the environment's.
+std::atomic<int>& vram_slots_state() {
+    static std::atomic<int> n{[] {
+        const char* v = std::getenv("STRATA_CKPT_VRAM_SLOTS");
+        return v ? std::max(0, std::min(16, std::atoi(v))) : 0;
+    }()};
     return n;
 }
+int vram_slots_n() { return vram_slots_state().load(std::memory_order_relaxed); }
+void vram_slots_set(int n) { vram_slots_state().store(std::max(0, std::min(16, n)), std::memory_order_relaxed); }
 // a slot for `n` bytes on `dev`: a free one, a new one if VRAM allows, else the least recently used (nullptr: none)
 VramSlot* vram_slot_for(size_t n, int dev) {
     VramSlots& v = vram_slots();
@@ -232,14 +239,20 @@ VramSlot* vram_slot_for(size_t n, int dev) {
     }
     return best;
 }
+// STRATA_CKPT_ASYNC is the default; the engine turns the async saves on for a `--ckpt` RING above 0
+// (ckpt_async_set, once at startup with the ring).
+std::atomic<bool>& ckpt_async_state() {
+    static std::atomic<bool> on{[] { const char* v = std::getenv("STRATA_CKPT_ASYNC"); return v != nullptr && v[0] == '1'; }()};
+    return on;
+}
 bool ckpt_async_on() {
 #if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906) || defined(STRATA_GPU_METAL)
     return false;
 #else
-    static const bool on = [] { const char* v = std::getenv("STRATA_CKPT_ASYNC"); return v != nullptr && v[0] == '1'; }();
-    return on;
+    return ckpt_async_state().load(std::memory_order_relaxed);
 #endif
 }
+void ckpt_async_set(bool on) { ckpt_async_state().store(on, std::memory_order_relaxed); }
 // STRATA_CKPT_GATHER=1 (CUDA, opt-in): the small running-state vectors (ple, then each layer's indexer tail, dead row
 // and block position: 1 + 3 x layers pieces) are gathered device to device into one buffer, allocated once, and
 // fetched with ONE copy into a pinned buffer, then copied into the vectors.  A small D2H copy issued while the
@@ -857,6 +870,13 @@ bool conversation_snapshot_validate(const SavedConversation& image, const Sessio
 
 bool conversation_copy_stream_ready(int device) { return conversation_detail::copy_stream_ready(device); }
 
+// The state ring's slots and the async saves as this run has them (`--ckpt`'s RING over the environment): the serve
+// loop sets the pair once at startup and reads them back for the startup line and the images' card rule.
+int conversation_vram_slots() { return vram_slots_n(); }
+void conversation_vram_slots_set(int slots) { vram_slots_set(slots); }
+bool conversation_ckpt_async() { return ckpt_async_on(); }
+void conversation_ckpt_async_set(bool on) { ckpt_async_set(on); }
+
 bool conversation_snapshot_swap_prepare(ConversationSwapPlan& plan, SavedConversation& incoming,
                                         const ConversationView& active, const SessionState& ss,
                                         const ModelGeometry& g, const QsaState* draft, size_t block_bytes,
@@ -866,7 +886,7 @@ bool conversation_snapshot_swap_prepare(ConversationSwapPlan& plan, SavedConvers
     // The background park join reports a failed copy only in the log.  Do not
     // destructively exchange an image that could have been filled that way.
     if (!block_bytes || incoming.pending || incoming.live_pending || !incoming.stage_images.empty() ||
-        std::getenv("STRATA_PARK_ASYNC") || std::getenv("STRATA_CKPT_ASYNC") ||
+        std::getenv("STRATA_PARK_ASYNC") || ckpt_async_on() ||
         std::getenv("STRATA_SNAPSHOT_VERIFY") || std::getenv("STRATA_SNAPSHOT_FULL_CAPTURE") ||
         std::getenv("STRATA_CKPT_REREAD") || incoming.live.dev_tag) return false;
     for (const auto& c : incoming.checkpoints) if (c.dev_tag) return false;

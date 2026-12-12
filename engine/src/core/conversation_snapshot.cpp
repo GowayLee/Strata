@@ -1578,4 +1578,421 @@ bool conversation_kv_path_verify(const std::vector<const ConversationKvRange*>& 
     return true;
 }
 
+// ---- ckpt-tree v2: the images and the write-back ------------------------------------------------------------------
+
+namespace {
+constexpr size_t kWriterPiece = (size_t) 4 << 20;   // as STRATA_CKPT_ASYNC's: the DMA in 4 MiB pieces
+
+// The pages (of parts 0..3) and the rows (of part 4) an image needs to hold [0, cells)
+void mirror_extent(const ConversationKvLayout& l, int64_t cells, int64_t& pages, int64_t& rows) {
+    pages = (cells + l.page_size - 1) / l.page_size;
+    rows = cells / l.idx_block;
+}
+} // namespace
+
+bool conversation_kv_layout(const SessionState& ss, const ModelGeometry& g, const QsaState* draft, ConversationKvLayout& l,
+                            std::string& error) {
+    const size_t owned = conversation_detail::owned_qsa(ss);
+    const size_t layers = owned + (draft != nullptr ? 1 : 0);
+    const auto s = strata::kernels::qsa_real_shapes();
+    if (layers == 0 || g.n_head_kv <= 0 || s.page_size <= 0 || s.idx_block <= 0) {
+        error = "conversation snapshot: invalid K/V layout";
+        return false;
+    }
+    l = ConversationKvLayout{};
+    l.page_size = s.page_size;
+    l.idx_block = s.idx_block;
+    l.heads = g.n_head_kv;
+    l.unit.assign(layers, std::array<size_t, 5>{});
+    for (size_t i = 0; i < layers; ++i) {
+        const QsaState& st = range_layer(ss, draft, i);
+        if (st.kv_mode != 0) {   // a streamed layer's K/V is the host copy's; the device holds pages of it only
+            error = "conversation snapshot: a session whose K/V is streamed from the host has no images";
+            return false;
+        }
+        RangeLayout r;
+        if (!range_layout(st, g, 0, s.page_size, i < owned, r, error)) return false;
+        for (size_t p = 0; p < 5; ++p) l.unit[i][p] = r.unit_bytes[p];
+    }
+    return true;
+}
+
+size_t conversation_kv_mirror_bytes(const ConversationKvLayout& l, int64_t cells) {
+    int64_t pages = 0, rows = 0;
+    mirror_extent(l, cells, pages, rows);
+    size_t total = 0;
+    for (const auto& u : l.unit)
+        for (size_t p = 0; p < 5; ++p)
+            if (u[p] != 0) total += (size_t) (p < 4 ? pages : rows) * u[p];
+    return total;
+}
+
+bool conversation_kv_mirror_alloc(const ConversationKvLayout& l, int64_t cells, size_t keep_free_bytes,
+                                  ConversationKvMirror& m, std::string& error) {
+    conversation_kv_mirror_free(m);
+    int64_t pages = 0, rows = 0;
+    mirror_extent(l, cells, pages, rows);
+    ConversationKvMirror n;
+    n.pages = pages;
+    n.rows = rows;
+    n.buf.assign(l.unit.size(), std::array<void*, 5>{});
+    size_t total = 0;
+    for (size_t i = 0; i < l.unit.size(); ++i)
+        for (size_t p = 0; p < 5; ++p) {
+            if (l.unit[i][p] == 0) continue;
+            const size_t bytes = (size_t) (p < 4 ? pages : rows) * l.unit[i][p];
+            size_t fr = 0, tot = 0;
+            // the rule of the checkpoint's VRAM slots (STRATA_CKPT_VRAM_SLOTS): a buffer is taken only while the card
+            // keeps what the engine's own work needs free
+            if (cudaMemGetInfo(&fr, &tot) != cudaSuccess || fr < bytes + keep_free_bytes) {
+                error = "the card has not " + std::to_string(bytes >> 20) + " MiB more to give";
+                conversation_kv_mirror_free(n);
+                return false;
+            }
+            if (cudaMalloc(&n.buf[i][p], bytes) != cudaSuccess) {
+                error = std::string("conversation snapshot: an image's buffer: ") + cudaGetErrorString(cudaGetLastError());
+                conversation_kv_mirror_free(n);
+                return false;
+            }
+            total += bytes;
+        }
+    n.bytes = total;
+    m = std::move(n);
+    return true;
+}
+
+void conversation_kv_mirror_free(ConversationKvMirror& m) {
+    for (auto& layer : m.buf)
+        for (void*& p : layer)
+            if (p != nullptr) { (void) cudaFree(p); p = nullptr; }
+    m.buf.clear();
+    m.pages = m.rows = 0;
+    m.bytes = 0;
+    (void) cudaGetLastError();
+}
+
+namespace {
+// One copy between the session's pools and an image; `to_mirror`: into the image.  Both directions on the private copy
+// stream, the caller waits for it once.
+bool mirror_copy(const SessionState& ss, const ModelGeometry& g, const QsaState* draft, const ConversationKvLayout& l,
+                 const ConversationKvMirror& m, int64_t from, int64_t upto, bool to_mirror, std::string& error) {
+    const size_t owned = conversation_detail::owned_qsa(ss);
+    const size_t layers = l.unit.size();
+    const int64_t page = l.page_size, block = l.idx_block;
+    (void) g;   // (the layout was taken from it once; the pools are the session's)
+    if (layers == 0 || layers != owned + (draft != nullptr ? 1 : 0) || from < 0 || upto < from || page <= 0 || block <= 0 ||
+        l.heads <= 0) {
+        error = "conversation snapshot: invalid K/V image copy";
+        return false;
+    }
+    const int64_t p0 = from / page, p1 = (upto + page - 1) / page, r0 = from / block, r1 = upto / block;
+    const int64_t spare = p1 * page - upto;   // the cells of the last page past `upto`
+    for (size_t i = 0; i < layers; ++i) {
+        if (upto > range_layer(ss, draft, i).max_cells) {
+            error = "conversation snapshot: the session holds no cells at " + std::to_string(upto);
+            return false;
+        }
+        for (size_t p = 0; p < 5; ++p) {
+            if (l.unit[i][p] == 0) continue;
+            if (m.buf.size() != layers || m.buf[i][p] == nullptr || (p < 4 ? p1 > m.pages : r1 > m.rows)) {
+                error = "conversation snapshot: the image does not hold cells [" + std::to_string(from) + ", " +
+                        std::to_string(upto) + ")";
+                return false;
+            }
+        }
+    }
+    cudaStream_t stream = nullptr;
+    cudaError_t e = conversation_detail::private_stream(stream);
+    if (e != cudaSuccess) { error = std::string("conversation snapshot image copy: ") + cudaGetErrorString(e); return false; }
+    bool ok = true;
+    auto put = [&](void* dst, const void* src, size_t n) {
+        if (n == 0) return true;
+        const cudaError_t e = conversation_detail::copy_nonblocking(dst, src, n, true);
+        if (e == cudaSuccess) return true;
+        error = std::string("conversation snapshot image copy: ") + cudaGetErrorString(e);
+        return false;
+    };
+    auto zero = [&](void* dst, size_t n) {
+        const cudaError_t e = cudaMemsetAsync(dst, 0, n, stream);
+        if (e == cudaSuccess) return true;
+        error = std::string("conversation snapshot image copy: ") + cudaGetErrorString(e);
+        return false;
+    };
+    for (size_t i = 0; ok && i < layers; ++i) {
+        const auto pool = pools(range_layer(ss, draft, i));
+        for (size_t p = 0; ok && p < 5; ++p) {
+            const size_t unit = l.unit[i][p];
+            if (unit == 0) continue;
+            uint8_t* mp = static_cast<uint8_t*>(m.buf[i][p]);
+            uint8_t* sp = static_cast<uint8_t*>(pool[p]);
+            if (sp == nullptr) { error = "conversation snapshot: missing state buffer"; return false; }
+            const int64_t first = p < 4 ? p0 : r0, last = p < 4 ? p1 : r1;
+            if (last <= first) continue;
+            if (p == 4 || spare == 0 || to_mirror) {   // whole pages (rows): one span each
+                uint8_t* md = mp + (size_t) first * unit;
+                uint8_t* sd = sp + (size_t) first * unit;
+                ok = to_mirror ? put(md, sd, (size_t) (last - first) * unit) : put(sd, md, (size_t) (last - first) * unit);
+                continue;
+            }
+            // out of the image the last page is short: the image holds the path's cells, and the session's page goes on
+            // past them with zeros, as it does behind a branch from the host tree
+            if (last - 1 > first)
+                ok = put(sp + (size_t) first * unit, mp + (size_t) first * unit, (size_t) (last - 1 - first) * unit);
+            const int64_t valid = upto - (last - 1) * page;   // > 0: `upto` ends in this page
+            const size_t per_cell = unit / (size_t) page / (size_t) l.heads;
+            for (int64_t h = 0; ok && h < l.heads; ++h) {
+                // a page is [kv_head][page_size][one cell of that head]
+                const size_t at = (((size_t) (last - 1) * (size_t) l.heads + (size_t) h) * (size_t) page) * per_cell;
+                uint8_t* sd = sp + at;
+                uint8_t* md = mp + at;
+                ok = put(sd, md, (size_t) valid * per_cell) && zero(sd + (size_t) valid * per_cell, (size_t) spare * per_cell);
+            }
+        }
+    }
+    e = cudaStreamSynchronize(stream);   // after a failed queue too: nothing may still run
+    if (!ok) return false;
+    if (e != cudaSuccess) { error = std::string("conversation snapshot image copy: ") + cudaGetErrorString(e); return false; }
+    return true;
+}
+} // namespace
+
+bool conversation_kv_mirror_put(const SessionState& ss, const ModelGeometry& g, const QsaState* draft,
+                                const ConversationKvLayout& layout, const ConversationKvMirror& mirror,
+                                int64_t from, int64_t upto, std::string& error) {
+    return mirror_copy(ss, g, draft, layout, mirror, from, upto, true, error);
+}
+
+bool conversation_kv_mirror_get(const SessionState& ss, const ModelGeometry& g, const QsaState* draft,
+                                const ConversationKvLayout& layout, const ConversationKvMirror& mirror,
+                                int64_t from, int64_t upto, std::string& error) {
+    if (from >= upto) return true;   // the session's cells already hold them all
+    return mirror_copy(ss, g, draft, layout, mirror, from, upto, false, error);
+}
+
+bool ConversationKvWriter::healthy(std::string& why) const {
+    std::lock_guard<std::mutex> lk(mu_);
+    why = error_;
+    return error_.empty();
+}
+
+bool ConversationKvWriter::pending() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return !queue_.empty() || !staged_.empty();
+}
+
+ConversationKvWriter::Figures ConversationKvWriter::figures() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return figures_;
+}
+
+bool ConversationKvWriter::stage(ConversationKvRange& range, const SessionState& ss, const ModelGeometry& g,
+                                 const QsaState* draft, const ConversationKvLayout& l, const ConversationKvMirror& m,
+                                 int64_t from, int64_t upto, std::string& error) {
+    const size_t owned = conversation_detail::owned_qsa(ss);
+    const size_t layers = owned + (draft != nullptr ? 1 : 0);
+    const auto s = strata::kernels::qsa_real_shapes();
+    if (layers == 0 || layers != l.unit.size() || m.buf.size() != layers || from < 0 || upto <= from ||
+        l.page_size != s.page_size || l.idx_block != s.idx_block) {
+        error = "conversation snapshot: invalid K/V range";
+        return false;
+    }
+    std::string why;
+    if (!healthy(why)) { error = why; return false; }   // (a write failed before: nothing more goes by this way)
+    ConversationKvRange out;   // built whole and moved at the end: a failure leaves no half branch (as the save's)
+    out.cell_lo = (from / s.page_size) * s.page_size;
+    out.cell_hi = ((upto + s.page_size - 1) / s.page_size) * s.page_size;
+    out.row_lo = from / s.idx_block;
+    out.row_hi = upto / s.idx_block;
+    std::vector<RangeLayout> rl(layers);
+    out.layers.resize(layers);
+    Job job;
+    job.range = &range;
+    const int64_t spare = out.cell_hi - upto;
+    const auto fail = [&](const std::string& e) { error = e; return false; };
+    for (size_t i = 0; i < layers; ++i) {
+        const bool index = i < owned;
+        // the layout takes the branch's true end: its pages round it up, its rows are the completed ones only
+        if (!range_layout(range_layer(ss, draft, i), g, out.cell_lo, upto, index, rl[i], error)) return false;
+        ConversationKv& k = out.layers[i];
+        k.format = rl[i].format;
+        k.cells = out.cell_hi - out.cell_lo;
+        k.heads = rl[i].heads;
+        k.head_dim = rl[i].head_dim;
+        k.page_size = s.page_size;
+        k.pooled_rows = index ? out.row_hi - out.row_lo : 0;
+        k.idx_dim = rl[i].idx_dim;
+        const auto buf = range_buffers(k);
+        for (size_t p = 0; p < buf.size(); ++p) {
+            const size_t bytes = rl[i].bytes[p], unit = rl[i].unit_bytes[p];
+            const uint8_t* mp = m.buf[i][p] != nullptr ? static_cast<const uint8_t*>(m.buf[i][p]) : nullptr;
+            if (bytes == 0) continue;
+            if (mp == nullptr || (p < 4 ? rl[i].page1 > m.pages : rl[i].row1 > m.rows))
+                return fail("conversation snapshot: the image does not hold cells [" + std::to_string(from) + ", " +
+                            std::to_string(upto) + ")");
+            buf[p]->resize_for_overwrite(bytes);   // every byte is written below, by the thread - or was, by the zeros
+            // the buffer's bytes [off, off + n) are the image's, `mirror` bytes in (the image's page 0 is cell 0)
+            auto spans = [&](size_t off, size_t n, size_t mirror) {
+                return buf[p]->visit(off, n, [&](uint8_t* host, size_t cnt, size_t pos) {
+                    job.spans.push_back({host, mp + mirror + (pos - off), cnt});
+                    return true;
+                });
+            };
+            if (p == 4 || spare == 0) {
+                const int64_t first = p < 4 ? rl[i].page0 : rl[i].row0;
+                if (!spans(0, bytes, (size_t) first * unit)) return fail("conversation snapshot: invalid K/V range");
+                job.bytes += bytes;
+                continue;
+            }
+            // the last page's cells past `upto` are zeros on the host (the image holds the session's raw bytes there:
+            // what a request computed after the capture, or nothing): they are written here and never copied over
+            const int64_t last = rl[i].page1 - 1, valid = upto - last * s.page_size;
+            const size_t per_cell = unit / (size_t) s.page_size / (size_t) rl[i].heads;
+            if (last > rl[i].page0) {
+                if (!spans(0, (size_t) (last - rl[i].page0) * unit, (size_t) rl[i].page0 * unit))
+                    return fail("conversation snapshot: invalid K/V range");
+                job.bytes += (size_t) (last - rl[i].page0) * unit;
+            }
+            for (int64_t h = 0; h < rl[i].heads; ++h) {
+                const size_t in_page = ((size_t) h * (size_t) s.page_size) * per_cell;
+                const size_t host = ((size_t) (last - rl[i].page0) * (size_t) rl[i].heads) * (size_t) s.page_size * per_cell + in_page;
+                const size_t image = ((size_t) last * (size_t) rl[i].heads) * (size_t) s.page_size * per_cell + in_page;
+                if (valid > 0) {
+                    if (!spans(host, (size_t) valid * per_cell, image)) return fail("conversation snapshot: invalid K/V range");
+                    job.bytes += (size_t) valid * per_cell;
+                }
+                // a page is [kv_head][page_size][one cell of that head]: the spare cells of head h are one span
+                if (!buf[p]->visit(host + (size_t) valid * per_cell, (size_t) spare * per_cell,
+                                   [](uint8_t* dst, size_t n, size_t) { std::memset(dst, 0, n); return true; }))
+                    return fail("conversation snapshot: invalid K/V range");
+            }
+        }
+    }
+    if (!start(error)) return false;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        queue_.push_back(std::move(job));
+        staged_.insert(&range);
+        ++figures_.staged;
+    }
+    wake_.notify_one();
+    range = std::move(out);
+    return true;
+}
+
+bool ConversationKvWriter::start(std::string& error) {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (th_.joinable()) return true;
+    (void) cudaGetDevice(&dev_);
+    cudaStream_t stream = nullptr;
+    uint8_t* a = nullptr;
+    uint8_t* b = nullptr;
+    cudaError_t e = cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
+    if (e == cudaSuccess) e = cudaMallocHost(&a, kWriterPiece);
+    if (e == cudaSuccess) e = cudaMallocHost(&b, kWriterPiece);
+    if (e != cudaSuccess) {
+        if (a) (void) cudaFreeHost(a);
+        if (b) (void) cudaFreeHost(b);
+        if (stream) (void) cudaStreamDestroy(stream);
+        (void) cudaGetLastError();
+        error = std::string("conversation snapshot: the write-back's buffers: ") + cudaGetErrorString(e);
+        return false;
+    }
+    stream_ = stream;
+    piece_[0] = a;
+    piece_[1] = b;
+    th_ = std::thread([this] { loop(); });   // (it waits for mu_ before it reads anything: the lock is held here)
+    return true;
+}
+
+void ConversationKvWriter::stop() {
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!th_.joinable()) return;
+    }
+    flush();   // what was staged lands (nothing that holds a range may outlive the thread's write into it)
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        quit_ = true;
+    }
+    wake_.notify_all();
+    th_.join();
+    (void) cudaStreamSynchronize(stream_);
+    (void) cudaStreamDestroy(stream_);
+    (void) cudaFreeHost(piece_[0]);
+    (void) cudaFreeHost(piece_[1]);
+    stream_ = nullptr;
+    piece_[0] = piece_[1] = nullptr;
+    (void) cudaGetLastError();
+}
+
+void ConversationKvWriter::flush() {
+    const auto t0 = std::chrono::steady_clock::now();
+    std::unique_lock<std::mutex> lk(mu_);
+    done_.wait(lk, [&] { return queue_.empty() && staged_.empty(); });
+    figures_.wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    ++figures_.waits;
+}
+
+void ConversationKvWriter::loop() {
+    conversation_detail::background_thread_placement();
+    (void) cudaSetDevice(dev_);
+    cudaEvent_t done[2] = {nullptr, nullptr};
+    cudaError_t e = cudaEventCreateWithFlags(&done[0], cudaEventDisableTiming | cudaEventBlockingSync);
+    if (e == cudaSuccess) e = cudaEventCreateWithFlags(&done[1], cudaEventDisableTiming | cudaEventBlockingSync);
+    struct Held { uint8_t* dst; size_t n; };
+    for (;;) {
+        Job job;
+        {
+            std::unique_lock<std::mutex> lk(mu_);
+            wake_.wait(lk, [&] { return quit_ || !queue_.empty(); });
+            if (queue_.empty()) break;
+            job = std::move(queue_.front());
+            queue_.pop_front();
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        // two pinned pieces in turn: the next piece's DMA runs while this one is copied into its segment
+        Held held[2] = {{nullptr, 0}, {nullptr, 0}};
+        int b = 0;
+        auto land = [&](int k) {
+            if (held[k].dst == nullptr || e != cudaSuccess) return;
+            e = cudaEventSynchronize(done[k]);
+            if (e == cudaSuccess) std::memcpy(held[k].dst, piece_[k], held[k].n);
+            held[k] = {nullptr, 0};
+        };
+        for (const Span& sp : job.spans) {
+            for (size_t o = 0; e == cudaSuccess && o < sp.n; o += kWriterPiece) {
+                // the window (the design's §18.9: idle, a prompt read, then the decode): a piece beside a decoding step
+                // costs it a few percent, so the thread breathes between pieces there
+                const char* where = strata::core::progress().where.load(std::memory_order_relaxed);
+                if (strata::core::progress().busy.load(std::memory_order_relaxed) &&
+                    (where == nullptr || std::strncmp(where, "reading the prompt", 18) != 0))
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                const size_t n = std::min(kWriterPiece, sp.n - o);
+                land(b);
+                if (e == cudaSuccess) e = cudaMemcpyAsync(piece_[b], sp.src + o, n, cudaMemcpyDeviceToHost, stream_);
+                if (e == cudaSuccess) e = cudaEventRecord(done[b], stream_);
+                if (e == cudaSuccess) held[b] = {sp.dst + o, n};
+                b ^= 1;
+            }
+        }
+        land(b);
+        land(b ^ 1);
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (e != cudaSuccess) {
+                if (error_.empty())
+                    error_ = "a branch's write-back failed (" + std::string(cudaGetErrorString(e)) + ")";
+            } else {
+                ++figures_.ranges;
+                figures_.bytes += job.bytes;
+            }
+            figures_.copy_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            staged_.erase(job.range);
+        }
+        done_.notify_all();
+    }
+    for (cudaEvent_t d : done)
+        if (d != nullptr) (void) cudaEventDestroy(d);
+}
+
 } // namespace strata::core

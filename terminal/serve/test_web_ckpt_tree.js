@@ -101,13 +101,22 @@ ok(byId("cct-cap-sum").textContent === String(cap.root + cap.prompt_end + cap.ge
   byId("cct-cap-sum").textContent);
 ok(byId("cct-mnt-sum").textContent === String(t1.mounts.session_end + t1.mounts.node + t1.mounts.nothing), "the mounts' count",
   byId("cct-mnt-sum").textContent);
-ok(byId("cct-mnt-kv").textContent === "462", "the K/V moved back, in tokens", byId("cct-mnt-kv").textContent);
+ok(byId("cct-mnt-kv").textContent === "802", "the K/V moved back, in tokens", byId("cct-mnt-kv").textContent);
 ok(byId("cct-mnt-kvn").textContent === String(t1.mounts_kv), "the mounts that moved K/V", byId("cct-mnt-kvn").textContent);
 ok(/ms$/.test(byId("cct-mnt-last").textContent) && /ms$/.test(byId("cct-mnt-max").textContent), "the mount times");
+{   // 12-12: the staging area's line under the cells - the mounts that took their K/V from an image, the pool on the card
+  const line = byId("cct-mnt-stage").textContent;
+  const head = t1.mounts_image ? `${t1.mounts_image} from an image · ` : "";
+  const pl = t1.pool_live;
+  const amt = (b) => (b >= 1073741824 ? `${(b / 1073741824).toFixed(1)} GB` : `${(b / 1048576).toFixed(1)} MB`);
+  ok(t1.images_mib > 0 && !!pl && line.startsWith(head) &&
+     line.includes(`pool ${amt(pl.mib * 1048576)} / ${amt(t1.images_mib * 1048576)} on the card · ${pl.images} image`),
+     "the staging area's line: the mounts from an image, the pool on the card", line);
+}
 const extra = byId("cct-extra");
 ok(extra.hidden === false && extra.dataset.tone === "danger", "the engine's lines have skips, failures and differences: the extra line says so, in red",
   extra.textContent);
-for (const note of ["2 by budget · 2 other — last: ", "2 read-back differences", "2 mount failures", "1 reads after a stopped prefill"])
+for (const note of ["2 by budget · 3 other — last: ", "2 read-back differences", "2 mount failures", "1 reads after a stopped prefill"])
   ok(extra.textContent.includes(note), "the extra line has: " + note);
 const quiet = clone(c0);
 Object.assign(quiet.tree, {skipped: 0, skipped_by: {}, differs: 0, mount_failures: 0, stopped_reads: 0});

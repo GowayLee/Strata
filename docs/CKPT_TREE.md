@@ -1,4 +1,12 @@
-# The checkpoint tree (`--ckpt-tree-mib`)
+# The checkpoint tree (`--ckpt`)
+
+> **2026-12-12, knob consolidation.** The three flags this document names (`--ckpt-tree-mib`, `--ckpt-tree-images`,
+> `--ckpt-tree-arena`) are now one: `--ckpt HOST[:IMAGES[:RING]]` — the tree's RAM budget in MiB, the pool of images'
+> VRAM budget and the state ring's slots.  The arena is the tree's own and always on with it; the role words and the
+> read rate are compiled in; the read-back's switch is `STRATA_CKPT_VERIFY`; the deployment's one knob is
+> `QWEN4_CKPT=HOST:IMAGES:RING`.  The startup line is log format 5.  This document keeps the old flag names in its
+> text (the shapes they describe are unchanged); read them per this note.  The full mapping is the design document's
+> §20 (《ckpt-tree-v2设计文档.md》, in Chinese).
 
 The checkpoint tree is this fork's conversation cache for `--serve`: host memory that keeps, at the places a conversation
 may come back to, the running state of the model and the K/V of everything read before, so that a request continues from
@@ -8,17 +16,21 @@ conversation cache (the chain of checkpoints in a conversation and the parked co
 as upstream has it.
 
 ```
-strata --serve ... --ckpt-tree-mib 16384
+strata --serve ... --ckpt 16384:4480:6      (was: --ckpt-tree-mib 16384 --ckpt-tree-images 4480 --ckpt-tree-arena populated)
 ```
+
+(with `STRATA_CKPT_ASYNC=1 STRATA_CKPT_VRAM_SLOTS=6` in the environment: the state ring - §17, the staging area)
 
 Sections: [1](#1-background-and-goals) [2](#2-the-data-model) [3](#3-captures) [4](#4-the-life-of-a-state) [5](#5-a-request)
 [6](#6-the-restore) [7](#7-eviction) [8](#8-pictures) [9](#9-what-a-scenario-costs) [12.3](#123-the-templates-tokens)
 [12.4](#124-what-two-runs-may-be-held-to) [12.5](#125-implementation-choices) [12.6](#126-observability) [13](#13-decisions)
 [14](#14-limits) [15](#15-the-regression) [16](#16-the-tree-as-a-mechanism-of-its-own)
+[17](#17-the-staging-area)
 
 Code: `engine/include/strata/core/ckpt_tree.hpp` (the tree: host-only, it knows nothing of the engine),
 `engine/include/strata/program/ckpt_tree_serve.hpp` (what the serve loop does with it at a request's points),
-`engine/src/program/generate.cpp` (the flag, the host object, the calls).  Unit tests: `ckpt_tree_test` (the tree),
+`engine/src/program/generate.cpp` (the flag, the host object, the calls; the staging area's wiring, §17),
+`engine/include/strata/core/conversation_snapshot.hpp` (the images and the write-back).  Unit tests: `ckpt_tree_test` (the tree),
 `ckpt_tree_serve_test` (the serve side on a fake host).  On a real engine: `engine/tests/ckpt_tree/` (§15).
 
 ## 0. In one page
@@ -28,10 +40,11 @@ The tree is in host memory, outside the engine.  Its coordinates are token posit
 - **Captures** (§3).  Where the engine passes a capture point - the end of the system prompt, four tokens before the end
   of a prompt, the end of a generation, where a request was stopped - the running state is written to a state of the tree
   and the K/V since the capture before goes to the host as a branch.
-- **What is kept** (§4, §5).  Only the root and a generation's end can be a boundary (where a user message hangs).  When a
-  request arrives the tree clears in two directions - up the chain of parents from the node it mounts through, and the
-  plain nodes right below that node - and, when the request goes on from a generation's end with something that is not a
-  tool result, makes that node a boundary.  Every other state is for the moment: it goes when the next request arrives.
+- **What is kept** (§4, §5).  Only the root, a generation's end and a prompt's end can be a boundary (where a user
+  message hangs).  When a request arrives the tree clears in two directions - up the chain of parents from the node it
+  mounts through, and the plain nodes right below that node - and, when the request goes on from a generation's end or
+  a prompt's end with something that is not a tool result, makes that node a boundary.  Every other state is for the
+  moment: it goes when the next request arrives; a stop is one of those.
 - **Eviction** (§7).  Over its budget in bytes the tree cuts the ends of paths, the one first whose idle time divided by
   what it costs to read again is largest.  A boundary is where a cut stops on its way up, so a long chain is given back
   boundary by boundary.
@@ -73,10 +86,12 @@ A main path going forward.  ● a boundary, ○ plain.  The stretches between th
 - **A state** (`CkptVertex` with `has_state`) holds three things: a position, the running state of the model there (the
   core's `ConversationCheckpoint`: the state and the convolution history of the GDN layers, the indexer tails of the QSA
   layers, the PLE normalisation history - about 63 MiB on Qwen4-35B-A3B), and the keys of the pictures below it (§8).
-- **A boundary** is a state a user message can mount at.  Only two kinds of state can be one: the root (it is one when it
-  is captured) and a generation's end (the next request decides, §4).  A prompt's end and a stop are never boundaries:
-  they serve a resend that drops or regenerates, they live one request, and "the mount outlives the clearing by one
-  request" (§4) covers them.
+- **A boundary** is a state a user message can mount at.  Three kinds of state can be one: the root (it is one when it
+  is captured), a generation's end and a prompt's end (the next request decides, §4).  A prompt's end used to live one
+  request only, for a resend that drops or regenerates the reply; since 2026-12-11 it becomes a boundary when the
+  request goes on from it with something that is not a tool result, so that a second edit of the same message mounts
+  it again (the production case of 88418 -> 88413).  A stop is never a boundary: it serves a resend of a reply cut
+  short, it lives one request, and "the mount outlives the clearing by one request" (§4) covers it.
 - **The resident sequence** is the history in the device's memory.  The tree notes which path of it that is and how far
   along - the *resident path*.
 - **A context** (§16) is where a request's captures go and which session they are read from: the main session's request
@@ -132,8 +147,8 @@ def on_request(tokens):
         if not a.boundary: delete(a.state)
     if n.point is not root:                 # down: the plain segment right below n, as far as a boundary
         delete_plain_segment_below(n)
-    if continues_after(n, tokens) and not last_round_is_a_tool_result(tokens) and n.point is generation_end:
-        n.boundary = True                   # a user message goes on from a generation's end: it is a boundary now
+    if continues_after(n, tokens) and not last_round_is_a_tool_result(tokens) and n.point in (generation_end, prompt_end):
+        n.boundary = True                   # a user message goes on from its mount: it is a boundary now
 ```
 
 1. **Clear, both ways.**  *Up*: from the mount's parent along the path to the root, every plain state goes.  *Down*: the
@@ -146,7 +161,9 @@ def on_request(tokens):
 2. **Become a boundary.**  The mount becomes one when all three hold: the request goes on after it; the last round of the
    request is not a tool result (a round is the last generation head, and before it the run of `tool` and `user` turns;
    a `user` turn counts because a client writes its reminders as a user turn after the tool results, §12.3); and the mount
-   is a generation's end.
+   is a generation's end or a prompt's end.  The prompt's end is the one added on 2026-12-11: a user's message behind a
+   write-back seam mounts it, and the edit of that message has to mount it again - before that, the second edit read the
+   whole context from the root (88,413 tokens in, 76,025 tokens read, 15.6 s in production).
 
 What follows:
 
@@ -308,9 +325,9 @@ until the budget takes them.
 
 **Log lines.**  The tree writes `strata serve: ckpt tree: ...` to stderr - the log - and a batch slot's captures say
 `ckpt tree (slot N):`.  The startup line says the budget and the format of the lines: `strata serve: ckpt tree: on, N MiB of
-host RAM (--ckpt-tree-mib); log format 3; a tool result is a round of tool or user turns with a tool turn in it (the
-tokenizer's ids ..., STRATA_CKPT_TREE_TOOL_ROLES, and ..., STRATA_CKPT_TREE_USER_ROLES); the chain of checkpoints and the
-parked conversations are off`.  Most lines end with `tree: V vertices, N nodes, B MiB`.
+host RAM (--ckpt-tree-mib); log format 4; a tool result is a round of tool or user turns with a tool turn in it (the
+tokenizer's ids ..., STRATA_CKPT_TREE_TOOL_ROLES, and ..., STRATA_CKPT_TREE_USER_ROLES)[; images N MiB
+(--ckpt-tree-images)]; the chain of checkpoints and the parked conversations are off`.  Most lines end with `tree: V vertices, N nodes, B MiB`.
 
 | line | |
 |---|---|
@@ -323,6 +340,13 @@ parked conversations are off`.  Most lines end with `tree: V vertices, N nodes, 
 | `the capture at P is skipped: ...` | no room, or a copy that failed |
 | `for the capture at P the budget lets a tail go: from the leaf at L up to U, C tokens of K/V, N nodes, idle I s, B MiB` | the pruning |
 | `the stopped read leaves the cells of this prompt's first N tokens` | a prefill stopped between chunks |
+| `the arena: N MiB reserved[ on the card's NUMA node \| on the engine's own node (the card's was refused) \| , the node not known], no transparent huge pages` | the tree's arena at the start (§17) |
+| `an image of the pool is made for the path up to P (M MiB of room)`, `the image of the path up to P is grown (M MiB of room)`, `the pool lets an image go: the path up to P (M MiB), the least recently used`, `an image of the pool goes with its path: up to P (M MiB)`, `no image with room for C cells (M MiB): ...` | the images (§17) |
+| `mounted the node at P in T ms: the K/V of [F, P) (the cells agreed to C) from an image of the pool, the state with it` | a mount out of an image |
+| `... in T ms: sync .., state .., K/V .., image I; the branch's K/V is written back in the background; tree: ...` | a capture the write-back took (the `image` step, format 4) |
+| `the write-back declines the branch of the capture at P (...): it is copied out as before` | a capture the write-back would not take - the branch went to the host tree on the request's path |
+| `the arena: X MiB resident, Y MiB in the tree's branches, A of B segments out of it; the write-back: N branches, M MiB copied in S s, F flushes waited W ms in all[; the pool: K images, M of N MiB on the card]` | the figures, every 32 captures |
+| `a branch's write-back failed: the tree's nodes and branches go too` | a write that failed |
 | `structure v1 now <epoch> rate <r> tip <id> [others <id>,<id>,...] n <k> <k records of `id par point pos flags bytes idle`>` | the shape, after every change of the tree (the card).  `others` (format 3) is there only when a batch slot holds a conversation: the slots' tips, in the same numbering — the card lights their paths as live too, the engine never prunes through them |
 
 **The serve layer** (`terminal/serve/ckpt_tree_metrics.py`) reads them into `/metrics`' `conversation_cache.tree`, fills the
@@ -359,11 +383,16 @@ to it when the tree is on and takes the card back when it is off.
 - Eviction by the score alone; no cap on boundaries, no tier.
 - The tree is host-only and knows nothing of the engine; the serve loop reaches it through a module of its own.
 - The engine has no tokenizer: a write-back that does not match the generated tokens is diagnosed in the serve layer.
+- The staging area (§17): the memory policy and the tree's arena first (no VRAM), then the state ring, then the images
+  on the card with the write-back through them - not a staging buffer of its own.
 
 ## 14. Limits
 
 - **Two ids decide a tool result** (§12.3), and a wrong one is silent: the engine's startup line prints them.
-- **The read-back** costs 55 ms to 1.1 s a mount: a diagnostic, not for a deployment.
+- **The read-back** costs 55 ms to 1.6 s a mount (1.6 s for a path of 344K cells): a diagnostic, not for a deployment.
+- **The images** (§17) are the main session's alone - `--ckpt-tree-images` with `--batch` is refused - for the int8 K/V
+  layout; the MTP drafter's layout is covered by the unit test, not by a run on an engine.  A path under 16,384 cells has
+  none.  Two conversations longer than half the pool do not both have one.
 - **A request's own `pin`** (`strata_prefix`, `pin=N` in the engine) does nothing under the tree: the request goes on, and
   its shared prefix is read again for every question.
 - **A layer split and more than one GPU** move the session between stages: refused with the tree.
@@ -441,5 +470,88 @@ as a peer:
   Protection first is intended: once a slot is overwritten, the tree's copy is the only one.  The deployment's 16384 MiB
   does not come near this.
 - **What is not done**: the second stage of `--batch` (a slot mounts directly, without the two copies of a whole
-  conversation at every admission), the K/V stretches through the segment pool, persistence, the SSD spill, the session
-  files.
+  conversation at every admission), persistence, the SSD spill, the session files.  (The K/V segments come through the
+  segment pool since 2026-12-12: the arena, §17.)
+
+## 17. The staging area
+
+What a switch and a capture moved across PCIe was slow for a reason in host memory, not in the GPU: every capture wrote
+fresh pages (their first touch inside the DMA, 1.5 GB/s), and pages the kernel's NUMA scanner had marked were read back
+at 2.4 GB/s - one fault every 4 KiB.  The staging area is four parts that take those bytes off that road.  All four are on
+in the deployment since 2026-12-12.
+
+```
+strata --serve ... --ckpt-tree-mib 16384 --ckpt-tree-images 4480 --ckpt-tree-arena populated
+STRATA_CKPT_ASYNC=1 STRATA_CKPT_VRAM_SLOTS=6
+```
+
+**The memory policy.**  Upstream's `keep_scanner_off()` (`platform/numa_balancing.hpp`: the process takes an explicit
+policy, `MPOL_LOCAL` - the same placement as the default, but the scanner leaves an explicit policy alone) was called by
+the HIP build only (on AMD a marked page costs the driver its queues, #4866 / #4867).  This fork calls it on Linux too, at
+the start of `main()`, when the kernel balances NUMA and nobody chose a policy; `STRATA_NUMA_BALANCING=keep` has the
+process keep the default.  The line it prints is `strata: numa: ...`.
+
+**The arena.**  The tree's K/V segments come out of an arena of the tree's own budget instead of the heap:
+`--ckpt-tree-arena populated` (the default).  It is upstream's `SegmentPool` with a reservation of this fork's around its
+OS layer (`TreeArenaOs` in `generate.cpp`): `MADV_NOHUGEPAGE`, and `mbind(MPOL_PREFERRED)` to the NUMA node of the card,
+so a capture writes pages that are warm and on the node the card reads from.  Upstream's filler makes the arena resident
+while the engine is idle, up to the budget less what the branches hold; the segments a capture takes out of it count
+against the tree's budget as before.  `--ckpt-tree-arena none` (or `STRATA_PARK_SEGPOOL_MIB=0`) has the segments come from
+the heap again.  The startup says `strata serve: ckpt tree: the arena: 16384 MiB reserved on the card's NUMA node, no
+transparent huge pages`.
+
+**The state ring.**  Upstream's, by its own variables: `STRATA_CKPT_ASYNC=1 STRATA_CKPT_VRAM_SLOTS=N` (the deployment's N
+is 6).  A capture's GDN state (63.5 MiB) goes device to device into a staging slot and to the host on a thread of its own
+through a 4 MiB pinned piece; the last N states stay in VRAM slots, and a mount that finds its node's state in one of them
+copies it device to device.  About 445 MiB of VRAM, the slots taken the first time they are used and only while more than
+1.5 GiB stays free.
+
+**The images.**  `--ckpt-tree-images N` (MiB; 0 = off) is the budget of a pool on the card.  An image is the leading cells
+of one path of the tree in device memory (`ConversationKvMirror`, `conversation_snapshot.hpp`: per QSA layer the five
+parts k, v, k_scale, v_scale and the pooled rows, page-major - page q is at the same offset in the session's pool and in
+the image, so a range of pages is one device-to-device copy per part).  Its bytes are the cells times 11,841; its room for
+a path is the cells rounded up to 8192 and one quantum more, so a path grows into its image by turns.  A path under
+16,384 cells gets no image.
+
+- *At an arrival*, the request's node is looked up (`image_for`): an image whose tip is still in the tree - known by what
+  it is, its position, its path's hash and its pictures' signature, since a pruned vertex's address is reused - and lies
+  on the path of, is a hit.  The mount copies `[the common prefix, resume)` out of it (device to device, 280-570 GB/s)
+  and asks the host tree for nothing; when the node is below the image's tip the copy stops at the node, so a fork inside
+  an image mounts from it too.  The hit is bound to the request (its tip becomes the node).  A miss on a path of 16,384
+  cells or more makes an image and fills it with what the session then holds.
+- *At a capture* (the main context's alone), the branch goes device to device into the path's image first, and the path
+  outgrowing its image has a bigger one made from the session.  No image (none fits, said in a line): the capture takes
+  the host tree as before.
+- *The pool*: the sum of the images' bytes is kept within the budget.  The images whose tip the tree let go of go first,
+  then, while the budget leaves no room, the least recently used ones that are neither the request's hit nor the image a
+  growth replaces.  The card's own rule is the host's (`Pool::alloc`): after an allocation 1.5 GiB stays free for the
+  engine's work, besides what the state ring has not taken yet of its own.
+
+**The write-back.**  The image is the staging: a capture's branch is not read device to host on the request's path any
+more.  `ConversationKvWriter::stage` allocates the host range and leaves it unfilled; the writer's thread fills it from
+the image through two pinned 4 MiB pieces, sleeping 1 ms on a piece while the engine decodes.  A host branch is not whole
+until `drain` returned, and nothing reads or frees one before that: a mount flushes before it reads the host tree, and
+the tree's prunings and its clearing call back through `CkptTree::set_before_kv_free` to wait first; an image is not
+dropped nor re-tipped under a write either.  A write that failed empties the tree (as #879 does), and says so.  The
+branch's cells stay valid in the image until then, which is why nothing may overwrite them.
+
+**What it measured** (one A100-PCIE-40GB, two conversations of 74.6K and 59.8K tokens taking turns, the same binary
+with the area off and on):
+
+| | off | on |
+|---|---|---|
+| a switch's mount (the K/V back into the main session), n=10 | p50 147.7 ms, max 289 (5.3 GB/s) | p50 2.5 ms, max 3.8 (315 GB/s) |
+| a capture on a request's path | 16.1 ms (the state's 15.5) | 1.0-1.4 ms |
+| the capture after a cold read (a branch of 74.6K tokens) | 623 ms | 42 ms |
+| the prompt's read in a switch's request (23 new tokens) | 217-405 ms | 94-95 ms |
+
+A path as long as the context: 344,604 tokens, an image of 4070 MiB in one allocation, and its mount after another
+conversation took the session 7.2 ms (566 GB/s).  The deployment's budget of 4480 MiB holds one such image; two
+conversations of 200-316K tokens do not both fit, and the one without an image mounts from the host tree at about
+4.3 GB/s.
+
+**Switches.**  `--ckpt-tree-images 0` has no images, and with them no write-back: a capture is as before; the arena
+and the ring stay.  `--ckpt-tree-arena none`, `STRATA_CKPT_ASYNC` unset: the tree as it was on 2026-12-11, except for the memory
+policy, which is the binary's (`STRATA_NUMA_BALANCING=keep` for the old behaviour).  `--ckpt-tree-images` with `--batch`
+is refused (exit code 2): the images mirror the main session alone.  With the images on, the log is `log format 4` (§12.6).
+

@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -280,8 +281,9 @@ void agent_loop() {
 
 // The agent loop with a write-back seam (§9, §15.4): the history the client sends back leaves the reply inside its
 // generation - the model's tokens and the re-tokenized text part ways at a word seam - so the request falls back to
-// the reply's prompt end and reads the reply again.  The prompt end it mounts stays plain whatever follows it: only a
-// generation end is a boundary's kind (the think end was the other one until 2026-12-08).  The generation end the
+// the reply's prompt end and reads the reply again.  The prompt end it mounts becomes a boundary when what goes on
+// from it is not a tool result (2026-12-11: a prompt end is a boundary's kind, as a generation end is; it used to live
+// one request only, which lost the second edit of the message - 88418 -> 88413 in production).  The generation end the
 // request passed over is below the mount, not above it: §4's walk down clears it, and the loop leaves one chain
 // forward wherever the mount falls back to
 void agent_loop_with_a_seam() {
@@ -296,11 +298,12 @@ void agent_loop_with_a_seam() {
               s.tree.stats().nodes == 3,
           "seam loop: the first round leaves the root, the prompt end and the generation end");
 
-    // turn 2: the tool result, behind a history that leaves the reply at its 30th token
+    // turn 2: the tool result, behind a history that leaves the reply at its 30th token.  A tool result's round does
+    // not make the prompt end it mounts a boundary (2026-12-11: a user message's does, see the last turn)
     Seq r2 = cat(Seq(seq1.begin(), seq1.begin() + 30), run(30, 2, 7000), tool_msg(), header());   // 40
     s.request(r2);
     check(s.attach == p1 && !p1->boundary,
-          "seam loop: the request falls back to the reply's prompt end, which stays plain (" + where(s.attach) + ")");
+          "seam loop: the tool result falls back to the prompt end, which stays plain (" + where(s.attach) + ")");
     check(!g1->has_state && g1->kv != nullptr,
           "seam loop: the generation end it passed over is cleared (it is below the mount), its K/V stays");
     check(root->has_state && s.tree.stats().nodes == 2,
@@ -333,17 +336,53 @@ void agent_loop_with_a_seam() {
     check(s.attach == g3 && g3->boundary,
           "seam loop: the user's message makes the reply's end a boundary (" + where(s.attach) + ")");
 
-    // the user's message behind a seam: the request falls back to the prompt end, which never becomes a boundary
+    // the user's message behind a seam: the request falls back to the prompt end, which becomes a boundary too
     s.capture(CkptPoint::PromptEnd, 65);
     Seq seq4 = s.end(6);                               // 75
     CkptVertex* g4 = s.tree.tip();
     Seq r5 = cat(Seq(seq4.begin(), seq4.begin() + 70), run(70, 3, 7400), user_msg(), header());   // 81
     s.request(r5);
-    check(s.attach != nullptr && s.attach->pos == 65 && !s.attach->boundary,
-          "seam loop: the user's message behind a seam mounts the prompt end, which stays plain (" + where(s.attach) + ")");
+    check(s.attach != nullptr && s.attach->pos == 65 && s.attach->boundary,
+          "seam loop: the user's message behind a seam mounts the prompt end, which becomes a boundary (" + where(s.attach) + ")");
     check(!g4->has_state && g4->kv != nullptr, "seam loop: the reply's end it passed over is cleared, its K/V stays");
-    check(list(s.boundaries_of(s.tree.tip())) == "10 61",
-          "seam loop: the boundaries are the root and the earlier user mount (" + list(s.boundaries_of(s.tree.tip())) + ")");
+    check(list(s.boundaries_of(s.tree.tip())) == "10 61 65",
+          "seam loop: the boundaries are the root, the earlier user mount and the seam's prompt end (" +
+              list(s.boundaries_of(s.tree.tip())) + ")");
+}
+
+// §4/§9, the production case of 2026-12-11 (21:01:55): a user's message behind a write-back seam mounts the prompt
+// end and makes it a boundary; the same message edited again a few minutes later mounts it again instead of reading
+// the whole prompt from the root.  Before this the prompt end lived one request only, and the second edit of an
+// 88,413-token prompt read 76,025 tokens from the root (15.6 s)
+void seam_edit_mounts_the_prompt_end_again() {
+    Sim s;
+    Seq r1 = cat(run(0, 10), user_msg(), header());   // 18: message 1
+    s.request(r1);
+    s.capture(CkptPoint::Root, 10);
+    CkptVertex* p1 = s.capture(CkptPoint::PromptEnd, 14);
+    Seq seq1 = s.end(24);                              // 42: the reply
+    CkptVertex* g1 = s.tree.tip();
+
+    // message 2 behind a seam at the reply's 30th token: the mount is message 1's prompt end, made a boundary
+    Seq r2 = cat(Seq(seq1.begin(), seq1.begin() + 30), run(30, 2, 7000), user_msg(), header());   // 40
+    s.request(r2);
+    check(s.attach == p1 && p1->boundary, "seam edit: message 1's prompt end becomes the boundary");
+    check(!g1->has_state && g1->kv != nullptr, "seam edit: the reply the seam passed over is cleared, its K/V stays");
+    CkptVertex* p2 = s.capture(CkptPoint::PromptEnd, 36);
+    (void) s.end(8);                                   // 48
+    CkptVertex* g2 = s.tree.tip();
+    check(p2 != nullptr && p2->has_state && g2 != nullptr && g2->has_state,
+          "seam edit: the round after the seam leaves both captures with their states");
+
+    // message 2 edited again at the same seam: the mount is the boundary, not the root
+    Seq r3 = cat(Seq(seq1.begin(), seq1.begin() + 30), run(30, 3, 7400), user_msg(), header());   // 41
+    s.request(r3);
+    check(s.attach == p1,
+          "seam edit: the second edit mounts message 1's prompt end, a boundary, not the root (" + where(s.attach) + ")");
+    check(p1->has_state && p1->boundary && !p2->has_state && p2->kv != nullptr,
+          "seam edit: the boundary keeps its state; the round the second edit does not come back through is cleared");
+    check(list(s.boundaries_of(s.tree.tip())) == "10 14",
+          "seam edit: the boundaries are the root and message 1's prompt end (" + list(s.boundaries_of(s.tree.tip())) + ")");
 }
 
 // The agent loop as the clients in use write it: every batch of tool results is followed by the client's own
@@ -448,7 +487,8 @@ void segment_stops_at_boundary() {
 
 // §9 "重新生成上一轮": the request is the last prompt without its reply; it mounts the prompt-end node four tokens
 // before its end, and the discarded reply's node below it is cleared (its vertex and K/V stay on the side branch).
-// A prompt end never takes the mark: it lives for the one request past its own
+// The prompt end becomes a boundary (2026-12-11: a prompt end is a boundary's kind), so a regenerate mounts it again
+// and what follows the reply mounts the reply's end, not the prompt end above it
 void regenerate() {
     Sim s;
     Seq r1 = cat(run(0, 36), user_msg(), header());   // 44
@@ -459,7 +499,7 @@ void regenerate() {
     CkptVertex* g1 = s.tree.tip();
     s.request(r1);                            // the same prompt, without its reply: shorter than what is held
     check(s.attach == p1, "regenerate: the request mounts the prompt-end node (" + where(s.attach) + ")");
-    check(!p1->boundary, "regenerate: a prompt end never becomes a boundary, a regenerate included");
+    check(p1->boundary, "regenerate: the prompt end becomes a boundary (a prompt end is a boundary's kind since 2026-12-11)");
     check(!g1->has_state && !g1->boundary && g1->kv != nullptr,
           "regenerate: the discarded reply's node is cleared when the regenerate mounts above it; its vertex and K/V stay");
     check(s.tree.tip() == p1, "regenerate: the request's captures go under the prompt-end node");
@@ -471,7 +511,8 @@ void regenerate() {
     // the prompt end goes when the next request passes it by: the user's message after the new reply mounts that end
     s.request(cat(s.end(0), user_msg(), header()));
     check(s.attach == g2 && g2->boundary, "regenerate: the message after the new reply mounts its end (" + where(s.attach) + ")");
-    check(!p1->has_state && p1->kv != nullptr, "regenerate: the prompt end above the node of attachment is cleared");
+    check(p1->has_state && p1->boundary && p1->kv != nullptr,
+          "regenerate: the prompt end above the node of attachment is the boundary and keeps its state");
 }
 
 // §9 "切到另一条路径，再切回" and "新会话": two system prompts that part at token 5, each with its own root; a new
@@ -791,8 +832,9 @@ void stopped_requests() {
           "stopped on a node: the capture at the stop is no cut, the tree keeps its two nodes");
     t.held = Seq(q.begin(), q.begin() + 32);
     t.request(q);
-    check(t.attach == pe && !pe->boundary && root->boundary,
-          "stopped on a node: the retry continues the session's end from the prompt end (" + where(t.attach) + ")");
+    check(t.attach == pe && pe->boundary && root->boundary,
+          "stopped on a node: the retry continues the session's end from the prompt end, which becomes the boundary of "
+          "a prompt without a tool round (" + where(t.attach) + ")");
 
     // a stop inside a chunk (S7a): nothing is captured and the session holds nothing the retry can continue
     Sim u;
@@ -821,6 +863,64 @@ void clearing() {
     s.tree.close(bare);
     check(s.tree.tip() == nullptr && s.tree.stats().vertices == 0, "clearing: a vertex without its capture leaves again");
     check(s.tree.open(s.tree.root(), 0, 1) == nullptr, "clearing: no vertex at the tree root's own position");
+}
+
+// The serve module's write-back (the design document's §18.9) fills a branch's host bytes off the request's path: the
+// tree says so before a pruning or a flush frees any K/V - while every branch is still there to be waited for - and
+// only when K/V goes; and `holds` tells an image of the pool whether the vertex it is bound to is still the tree's
+// (a pruned vertex's address is compared, never read)
+void before_kv_free() {
+    Sim s;
+    const Seq sys = run(0, 100);
+    s.set_clock(0);
+    s.request(cat(sys, user_msg(), header()));
+    CkptVertex* root = s.capture(CkptPoint::Root, 100);
+    Seq seq1 = s.end(4);                      // 112
+    CkptVertex* g1 = s.tree.tip();
+    s.set_clock(100);
+    Seq s2 = cat(sys, run(400, 20), header());
+    s.request(s2);
+    s.capture(CkptPoint::PromptEnd, 120);
+    s2 = s.end(4);                            // 128
+    CkptVertex* const leaf = s.tree.tip();    // S2's generation end, over S2's prompt end: a tail of two branches
+    CkptVertex* const p2 = s.node_at(leaf, 120);
+    s.set_clock(1800);
+    s.request(cat(seq1, run(112, 2), header()));   // back to the main conversation: S2 is idle 1700 s over 28 cells
+    check(s.tree.holds(root) && s.tree.holds(g1) && s.tree.holds(leaf) && s.tree.holds(p2) && !s.tree.holds(nullptr) &&
+              !s.tree.holds(reinterpret_cast<const CkptVertex*>(&s)),
+          "before the K/V goes: the tree's vertices are held, and neither null nor another object's address is");
+    int calls = 0;
+    std::vector<std::string> seen;   // per call: the bytes counted then, and whether the branches were still held
+    const auto held = [&](std::initializer_list<CkptVertex*> vs) {
+        std::string out;
+        for (const CkptVertex* v : vs) out += v != nullptr && v->kv != nullptr ? "1" : "0";
+        return out;
+    };
+    s.tree.set_before_kv_free([&] {
+        ++calls;
+        seen.push_back(std::to_string(s.tree.bytes()) + " " + held({root, g1, leaf, p2}));
+    });
+    const int64_t before = s.tree.bytes();
+    s.tree.set_budget(before - 1);            // one byte over: S2's tail goes
+    check(s.tree.make_room(1, nullptr, nullptr) && calls == 1 && seen == std::vector<std::string>{std::to_string(before) + " 1111"},
+          "before the K/V goes: one call for the one tail, and every branch is still the tree's when it comes");
+    check(!s.tree.holds(leaf) && !s.tree.holds(p2) && s.tree.holds(g1) && s.tree.holds(root) && s.tree.bytes() < before,
+          "before the K/V goes: the tail went after the call");
+    // a flush (#879): one call, the branches all held then
+    const int64_t rest = s.tree.bytes();
+    s.tree.clear_all();
+    check(calls == 2 && seen.back() == std::to_string(rest) + " 1100" && !s.tree.holds(root) && !s.tree.holds(g1) &&
+              s.tree.stats().vertices == 0 && s.tree.bytes() == 0,
+          "before the K/V goes: the flush says so once, with its branches held");
+    // no K/V to free, no call
+    s.tree.on_request(nullptr, true, false);
+    CkptVertex* const bare = s.tree.open(s.tree.root(), 20, ckpt_path_hash(kCkptHashSeed, sys.data(), 20));
+    s.tree.set_tip(bare);
+    s.tree.set_budget(0);
+    check(!s.tree.make_room(1, nullptr, nullptr) && calls == 2, "before the K/V goes: nothing with K/V to free, no call");
+    s.tree.clear_all();
+    check(calls == 2 && !s.tree.holds(bare), "before the K/V goes: a bare vertex's going is not said");
+    s.tree.set_before_kv_free(nullptr);
 }
 
 // §12.6 step 3's structure dump: the shape the webui draws
@@ -897,6 +997,7 @@ int main() {
     last_round_tool();
     agent_loop();
     agent_loop_with_a_seam();
+    seam_edit_mounts_the_prompt_end_again();
     agent_loop_with_reminders();
     edit_earlier_message();
     segment_stops_at_boundary();
@@ -909,6 +1010,7 @@ int main() {
     pictures();
     hashes();
     clearing();
+    before_kv_free();
     stopped_requests();
     dumping();
     std::printf("ckpt_tree_test: %d checks, %d failures\n", checks, failures);

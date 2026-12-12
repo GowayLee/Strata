@@ -208,6 +208,10 @@
 #if !defined(__APPLE__)   // major() / minor(): <sys/types.h> on macOS
 #include <sys/sysmacros.h>
 #endif
+#if defined(__linux__) && !defined(STRATA_GPU_METAL)
+#include <sys/mman.h>     // ckpt-tree v2's arena: MADV_NOHUGEPAGE, mbind (MPOL_PREFERRED)
+#include <sys/syscall.h>
+#endif
 #endif
 
 #include <cuda_runtime.h>
@@ -539,11 +543,11 @@ int ckpt_pool_env_state() {
     return state;
 }
 bool ckpt_pool_env() { return ckpt_pool_env_state() == 1; }
-// --ckpt-tree-mib N (strata/program/ckpt_tree_serve.hpp, strata/core/ckpt_tree.hpp): --serve keeps its conversation
+// --ckpt HOST[:IMAGES[:RING]] (strata/program/ckpt_tree_serve.hpp, strata/core/ckpt_tree.hpp): --serve keeps its conversation
 // cache as the checkpoint tree of ckpt-tree v2 (docs/CKPT_TREE.md) - one vertex per capture (a running state and the
 // K/V of the branch since the capture under it) - instead of the chain of checkpoints and the parked conversations.
-// The tree's other settings are environment variables, read by ckpt_serve::Config::from_env (STRATA_CKPT_TREE_VERIFY,
-// STRATA_CKPT_TREE_{TOOL,USER,SYSTEM}_ROLES, STRATA_CKPT_TREE_READ_RATE).
+// HOST is the tree's RAM budget, IMAGES the pool of images' VRAM budget (the write-back with it) and RING the state
+// ring's slots.  The rest is compiled in; STRATA_CKPT_VERIFY is the read-back's, a regression's switch.
 // STRATA_CKPT_TREE was the switch until 2026-12-09; still set: the engine says what took its place and does not start
 // (a start that silently went without the tree would read every prompt again)
 bool ckpt_tree_env_set() {
@@ -1132,11 +1136,17 @@ struct Options {
     int loop_passes = 0;        ///< --loop-passes T (0: the window's default, 2)
 #endif
     int64_t conversation_cache_mib = -1; // host RAM for independent conversations; -1: not given, --serve sizes it from the free RAM (#3493), 0: off
-    /// --serve: the conversation cache is the checkpoint tree of ckpt-tree v2, with this budget in MiB of host RAM
-    /// (strata/program/ckpt_tree_serve.hpp).  It stands on its own: --prompt-cache and --conversation-cache-mib are
-    /// not read under it (the chain of checkpoints and the parked conversations are off).  0 (the default): the tree is
-    /// off, and the cache is the chain's and the parked conversations'
+    /// --ckpt HOST[:IMAGES[:RING]] (strata/program/ckpt_tree_serve.hpp): the conversation cache is the checkpoint
+    /// tree of ckpt-tree v2, with the tree's RAM budget, the pool of images' VRAM budget (the background write-back
+    /// with them) and the state ring's slots in one flag.  It stands on its own: --prompt-cache and
+    /// --conversation-cache-mib are not read under it.  0 or absent: the tree is off, and the cache is the chain's
+    /// and the parked conversations'
     int64_t ckpt_tree_mib = 0;
+    int64_t ckpt_tree_images_mib = 0;
+    /// the flag's third field; -1: absent, and the environment's STRATA_CKPT_VRAM_SLOTS rules (a driver's experiment)
+    int64_t ckpt_ring = -1;
+    /// the flag's text, for the startup line
+    std::string ckpt_spec;
     int conversation_cache_slots = 4;
     int conversation_cache_swap_block_mib = strata::core::conversation_cache_swap_default_block_mib;
     int64_t conversation_cache_min_free_mib = 2560;
@@ -1360,8 +1370,11 @@ void usage() {
                  "  --prompt-cache N     --serve: keep N conversation checkpoints between requests (default 6, ~118 MB\n"
                  "                       of RAM each; 0 = read every prompt from the start)\n"
                  "  --conversation-cache-mib N  --serve: RAM budget for parked conversations (default: sized from the free RAM, up to 8192; 0 = off)\n"
-                 "  --ckpt-tree-mib N     --serve: the conversation cache is the checkpoint tree of ckpt-tree v2, with this RAM budget\n"
-                 "                       (MiB; 0 = off).  It stands on its own: --prompt-cache and --conversation-cache-mib are not read\n"
+                 "  --ckpt HOST[:IMAGES[:RING]]  --serve: the conversation cache is the checkpoint tree of ckpt-tree v2, in one\n"
+                 "                       flag: the tree's RAM budget in MiB, the pool of images' VRAM budget (an image is a path's\n"
+                 "                       K/V mirrored on the card, a capture's branch written back into the host tree in the\n"
+                 "                       background; not with --batch) and the state ring's slots (the last N checkpoints' states\n"
+                 "                       stay on the card).  A missing tail is 0; 0 = off\n"
                  "  --conversation-cache-slots N  --serve: at most N parked conversations (default 4)\n"
                  "  --conversation-cache-swap-block-mib N  --serve: host K/V exchange block, 0..256 MiB (default 0: off)\n"
                  "  --conversation-cache-min-free-mib N  --serve: RAM floor (under MemAvailable, the cgroup limits and\n"
@@ -2767,6 +2780,54 @@ private:
     CheckpointPool* ck_;
 };
 
+#if defined(__linux__) && !defined(STRATA_GPU_METAL)
+/// ckpt-tree v2 (the design document's §18.6): the tree's arena is reserved on the card's NUMA node and without transparent
+/// huge pages.  The OS layer is upstream's (segment_pool_os()); only the reservation is wrapped: MPOL_PREFERRED puts the
+/// range's pages on the card's node while that one has room (a capture's DMA into them reads 4.8-8.0 GB/s from there
+/// against 4.2-4.7 on the engine thread's own node, measured on an A100 host), and THP is off for it (a first touch of
+/// seconds per 512 MiB while the host is busy, and no faster a DMA for it).
+class TreeArenaOs final : public strata::core::SegmentPoolOs {
+public:
+    explicit TreeArenaOs(int node) : node_(node) {}
+    void* reserve(size_t bytes) override {
+        void* p = strata::core::segment_pool_os().reserve(bytes);
+        if (p == nullptr) return nullptr;
+        (void) ::madvise(p, bytes, MADV_NOHUGEPAGE);
+        if (node_ >= 0) {
+            const unsigned long mask = 1ul << node_;
+            if (::syscall(SYS_mbind, p, bytes, 1ul /* MPOL_PREFERRED */, &mask, (unsigned long) node_ + 1, 0ul) != 0) placed_ = false;
+        }
+        return p;
+    }
+    void unreserve(void* base, size_t bytes) override { strata::core::segment_pool_os().unreserve(base, bytes); }
+    bool commit(void* p, size_t n) override { return strata::core::segment_pool_os().commit(p, n); }
+    bool populate(void* p, size_t n) override { return strata::core::segment_pool_os().populate(p, n); }
+    void release(void* p, size_t n) override { strata::core::segment_pool_os().release(p, n); }
+    int node() const { return node_; }
+    bool placed() const { return node_ >= 0 && placed_; }
+private:
+    int node_;
+    bool placed_ = true;
+};
+#endif
+
+/// The NUMA node of the run's main card (-1: not known): ckpt-tree v2's arena stands on it
+int ckpt_tree_card_node() {
+#if defined(__linux__) && !defined(STRATA_GPU_METAL)
+    namespace kc = strata::kernels::cpu;
+    const char* pv = std::getenv("STRATA_PRIMARY_DEVICE");
+    const int primary = pv != nullptr && std::atoi(pv) > 0 ? std::atoi(pv) : 0;
+    cudaDeviceProp p{};
+    if (cudaGetDeviceProperties(&p, primary) != cudaSuccess) {
+        (void) cudaGetLastError();
+        return -1;
+    }
+    return kc::card_node_pci_node("/sys", kc::card_node_bdf((unsigned) p.pciDomainID, (unsigned) p.pciBusID, (unsigned) p.pciDeviceID));
+#else
+    return -1;
+#endif
+}
+
 /// STRATA_CKPT_THREADS: runs job(0) on the calling thread and job(k), k = 1..n-1, on persistent thread k at the same
 /// time, and returns when all have.  The threads live as long as this object: a short-lived thread would leave its
 /// private copy stream behind on every device it used (conversation_detail::copy_nonblocking).  A thread inherits the
@@ -3848,10 +3909,13 @@ int main(int argc, char** argv) {
         setenv("STRATA_BATCH_SELF_COMMIT", "0", 0);
 #endif
     }
-#if defined(STRATA_USE_HIP) && defined(__linux__)
+#if defined(__linux__)
     // #4866 (PR #4867): keep the kernel's NUMA scanner off the memory the GPU reads, before any thread is made or anything allocated
-    // (include/strata/platform/numa_balancing.hpp: it evicted the GPU queues for minutes per start on a two-socket host).  AMD only:
-    // the userptr / SVM registration of hipHostRegister is what the scanner's invalidations evict the queues for.
+    // (include/strata/platform/numa_balancing.hpp: it evicted the GPU queues for minutes per start on a two-socket host).  Upstream
+    // has it for AMD only (the userptr / SVM registration of hipHostRegister is what the scanner's invalidations evict the queues
+    // for); this fork calls it on every Linux build (2026-12-12, ckpt-tree v2's design document §18.6): on a CUDA card a page the
+    // scanner marked costs each pageable DMA into it a fault per 4 KiB - the checkpoint tree's mounts read 1.9-2.7 GB/s from such
+    // pages where the same pages under an explicit policy read 4-5.  The line the function writes is upstream's, in AMD's terms.
     if (const std::string numa = strata::platform::numa_balancing::keep_scanner_off(); !numa.empty())
         std::fprintf(stderr, "%s\n", numa.c_str());
 #endif
@@ -4313,7 +4377,22 @@ int main(int argc, char** argv) {
                 return 2;
             }
         }
-        else if (a == "--ckpt-tree-mib" || a == "--conversation-cache-mib" || a == "--conversation-cache-slots" ||
+        else if (a == "--ckpt") {
+            const std::string value = next(a.c_str());
+            int64_t host = 0, images = 0, ring = -1;
+            std::string why;
+            if (!strata::program::ckpt_serve::ckpt_spec_parse(value, host, images, ring, why)) {
+                std::fprintf(stderr, "%s needs HOST[:IMAGES[:RING]]: one to three colon-separated nonnegative integers "
+                                     "(the tree's RAM MiB, the images' VRAM MiB, the state ring's slots at most 16): %s\n",
+                             a.c_str(), why.c_str());
+                return 2;
+            }
+            o.ckpt_tree_mib = host;
+            o.ckpt_tree_images_mib = images;
+            o.ckpt_ring = ring;
+            o.ckpt_spec = value;
+        }
+        else if (a == "--conversation-cache-mib" || a == "--conversation-cache-slots" ||
                  a == "--conversation-cache-min-free-mib" || a == "--conversation-cache-min-tokens" ||
                  a == "--conversation-cache-park-gain" || a == "--conversation-spill-mib" ||
                  a == "--conversation-cache-rewind-keep" ||
@@ -4328,8 +4407,7 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "%s needs a nonnegative integer within range\n", a.c_str());
                 return 2;
             }
-            if (a == "--ckpt-tree-mib") o.ckpt_tree_mib = number;
-            else if (a == "--conversation-cache-mib") o.conversation_cache_mib = number;
+            if (a == "--conversation-cache-mib") o.conversation_cache_mib = number;
             else if (a == "--conversation-cache-min-free-mib") o.conversation_cache_min_free_mib = number;
             else if (a == "--conversation-cache-min-tokens") o.conversation_cache_min_tokens = number;
             else if (a == "--conversation-cache-park-gain") o.conversation_cache_park_gain = number;
@@ -14819,30 +14897,42 @@ int main(int argc, char** argv) {
                 o.conversation_cache_mib = 0;
             }
         }
-        // --ckpt-tree-mib N (strata/program/ckpt_tree_serve.hpp): the conversation cache is the checkpoint tree of
+        // --ckpt HOST[:IMAGES[:RING]] (strata/program/ckpt_tree_serve.hpp): the conversation cache is the checkpoint tree of
         // ckpt-tree v2.  The tree stands on its own budget: the chain of `checks` and the parked `conversations` are off
         // under it, and the loop goes on as with the cache off, bar the tree's own points (`cache_on` is what the two
         // have in common: a request's conversation is kept for the next one).  The module keeps what the loop had in
         // locals - the resident path (how far the main session's cells are exact) and a context per execution (§16:
         // the main session's request and, with --batch, every slot's).
         if (ckpt_tree_env_set()) {
-            std::fprintf(stderr, "strata serve: STRATA_CKPT_TREE is not the tree's switch any more: --ckpt-tree-mib N is (the budget, "
-                                 "in MiB of host RAM; without it the tree is off)\n");
+            std::fprintf(stderr, "strata serve: STRATA_CKPT_TREE is not the tree's switch any more: --ckpt HOST[:IMAGES[:RING]] is "
+                                 "(the budgets and the state ring; without it the tree is off)\n");
             return 2;
         }
-        strata::program::ckpt_serve::Config tree_cfg = strata::program::ckpt_serve::Config::from_env();
+        strata::program::ckpt_serve::Config tree_cfg;
+        tree_cfg.verify = strata::program::ckpt_serve::env_flag("STRATA_CKPT_VERIFY");
         tree_cfg.budget_bytes = o.ckpt_tree_mib << 20;
         tree_cfg.root_min = o.prompt_cache_root;                 // --prompt-cache-root: the root's least distance in
         tree_cfg.ram_floor_bytes = o.conversation_cache_min_free_mib << 20;   // --conversation-cache-min-free-mib: the RAM floor
         tree_cfg.turn_token = o.turn_token;
         tree_cfg.image_pad = (int32_t) kImagePad;
         tree_cfg.page_size = strata::kernels::qsa_real_shapes().page_size;
+        tree_cfg.image_bytes = o.ckpt_tree_images_mib << 20;
+        tree_cfg.spec = o.ckpt_spec;
+        if (o.ckpt_ring >= 0) {   // the flag's third field wins over the environment (absent: the environment's)
+            strata::core::conversation_vram_slots_set((int) o.ckpt_ring);
+            if (o.ckpt_ring > 0) strata::core::conversation_ckpt_async_set(true);   // the ring is filled through them
+        }
+        tree_cfg.ring_slots = strata::core::conversation_ckpt_async() ? strata::core::conversation_vram_slots() : 0;
         const bool ckpt_tree_on = tree_cfg.budget_bytes > 0;
         if (ckpt_tree_on) {
             const std::string why = strata::program::ckpt_serve::refusal(!stages.empty(), multi_gpu,
                                                                          o.batch > 0 && use_mtp && !(batch_mtp && !batch_df2));
             if (!why.empty()) {
-                std::fprintf(stderr, "strata serve: --ckpt-tree-mib does not go with%s\n", why.c_str());
+                std::fprintf(stderr, "strata serve: --ckpt does not go with%s\n", why.c_str());
+                return 2;
+            }
+            if (tree_cfg.image_bytes > 0 && o.batch > 0) {   // (the images mirror the main session alone: a slot's is not designed)
+                std::fprintf(stderr, "strata serve: --ckpt's images do not go with --batch\n");
                 return 2;
             }
             // the chain cannot store a checkpoint (checkpoint_at reads --prompt-cache), the park layer has no budget,
@@ -14851,7 +14941,101 @@ int main(int argc, char** argv) {
             o.conversation_cache_mib = 0;
         }
         const bool cache_on = ckpt_tree_on || o.prompt_cache > 0;   // a request's conversation is kept for the next one
+        // ckpt-tree v2, the pool (the design document's §18.8 and §18.9): the images - a path's K/V mirrored in VRAM - and
+        // the write-back of a capture's branch into the host tree, on a thread of its own.  Declared before the tree: the
+        // writer outlives it (what the tree lets go of at its end was staged through the writer).
+        strata::core::ConversationKvWriter tree_writer;
+        std::vector<std::unique_ptr<strata::core::ConversationKvMirror>> tree_mirrors;   // the images' memory (the pool's to free)
+        strata::core::ConversationKvLayout tree_layout;                                     // the main session's pools, for the images
+        std::function<std::string()> tree_arena_line;   // the arena's and the write-back's figures (set once the arena is in)
+        bool tree_writer_unwell_said = false;
         strata::program::ckpt_serve::CkptServe ckpt_serve(tree_cfg);
+        if (ckpt_tree_on && tree_cfg.image_bytes > 0) {
+            const strata::core::QsaState* const tree_draft = use_mtp ? &mtp.kv_state() : nullptr;
+            std::string why;
+            if (!strata::core::conversation_kv_layout(ss, g, tree_draft, tree_layout, why)) {
+                std::fprintf(stderr, "strata serve: ckpt tree: no images (%lld MiB asked): %s\n",
+                             (long long) o.ckpt_tree_images_mib, why.c_str());
+                tree_cfg.image_bytes = 0;   // (the module's lines then go without the pool's)
+            } else {
+                // what an image leaves the card: the room the engine's own work takes (upstream's rule for a checkpoint's
+                // VRAM slot: 1.5 GiB stay free), and the state ring's own when STRATA_CKPT_VRAM_SLOTS asks for one (the
+                // ring's slots are taken lazily, under that same rule: the pool must not be what starves them)
+                size_t keep_free = (size_t) 1536 << 20, ring_bytes = 0;
+                const int ring = strata::core::conversation_ckpt_async() ? strata::core::conversation_vram_slots() : 0;
+                if (ring > 0) ring_bytes = (size_t) (ring + 1) * (size_t) conv_state_sizes(g, ss).gdn;
+                //   ^ the state ring's slots and its staging buffer.  They are taken lazily too, under upstream's rule (1.5 GiB
+                //   stay free): what the ring has not taken yet is kept free beside that - counted at every image, so a path's
+                //   image of 356K cells still fits once the ring is in (the ring's bytes are not held out twice)
+                size_t free_at_start = 0, total_vram = 0;
+                (void) cudaMemGetInfo(&free_at_start, &total_vram);   // (after the load, before any slot or image)
+                strata::program::ckpt_serve::Pool pool;
+                pool.bytes = [&tree_layout](int64_t cells) { return strata::core::conversation_kv_mirror_bytes(tree_layout, cells); };
+                pool.alloc = [&tree_layout, &tree_mirrors, keep_free, ring_bytes, free_at_start](int64_t cells, std::string& why) -> void* {
+                    size_t keep = keep_free;
+                    if (ring_bytes > 0) {   // what went of the card's free memory since the start, the pool's own images aside, is the ring's
+                        size_t fr = 0, tot = 0, held = 0;
+                        for (const std::unique_ptr<strata::core::ConversationKvMirror>& i : tree_mirrors) held += i->bytes;
+                        const size_t gone = cudaMemGetInfo(&fr, &tot) == cudaSuccess && free_at_start > fr + held ? free_at_start - fr - held : 0;
+                        keep += ring_bytes > gone ? ring_bytes - gone : 0;
+                    }
+                    std::unique_ptr<strata::core::ConversationKvMirror> m(new strata::core::ConversationKvMirror());
+                    if (!strata::core::conversation_kv_mirror_alloc(tree_layout, cells, keep, *m, why)) return nullptr;
+                    tree_mirrors.push_back(std::move(m));
+                    return tree_mirrors.back().get();
+                };
+                pool.free = [&tree_mirrors](void* image) {
+                    for (size_t i = 0; i < tree_mirrors.size(); ++i)
+                        if (tree_mirrors[i].get() == image) {
+                            strata::core::conversation_kv_mirror_free(*tree_mirrors[i]);
+                            tree_mirrors.erase(tree_mirrors.begin() + (std::ptrdiff_t) i);
+                            return;
+                        }
+                };
+                // The main session and its draft layer, as the layout was taken from (said when it is another's: nothing is
+                // refused without a word).  By value: these closures outlive the block they are made in (the pool is the
+                // module's for the serve loop), so nothing they hold may be a reference into it - the session's address, the
+                // draft's and the layout are copied in, and `same` is a value of each closure's own
+                const strata::core::SessionState* const tree_session = &ss;
+                const strata::core::ConversationKvLayout layout = tree_layout;
+                const auto same = [tree_session, tree_draft](strata::core::SessionState& s, const strata::core::QsaState* d,
+                                                             std::string& why) {
+                    if (&s == tree_session && d == tree_draft) return true;
+                    why = "conversation snapshot: an image holds the main session's K/V only";
+                    return false;
+                };
+                pool.put = [same, layout, tree_draft, &g](void* image, strata::core::SessionState& s, const strata::core::QsaState* d,
+                                                         int64_t from, int64_t upto, std::string& why) {
+                    return same(s, d, why) && strata::core::conversation_kv_mirror_put(
+                        s, g, d, layout, *static_cast<const strata::core::ConversationKvMirror*>(image), from, upto, why);
+                };
+                pool.get = [same, layout, tree_draft, &g](void* image, strata::core::SessionState& s, const strata::core::QsaState* d,
+                                                         int64_t from, int64_t upto, std::string& why) {
+                    return same(s, d, why) && strata::core::conversation_kv_mirror_get(
+                        s, g, d, layout, *static_cast<const strata::core::ConversationKvMirror*>(image), from, upto, why);
+                };
+                pool.stage = [same, layout, tree_draft, &g, &tree_writer](strata::core::ConversationKvRange& kv, void* image,
+                                                                         strata::core::SessionState& s, const strata::core::QsaState* d,
+                                                                         int64_t from, int64_t upto, std::string& why) {
+                    return same(s, d, why) && tree_writer.stage(
+                        kv, s, g, d, layout, *static_cast<const strata::core::ConversationKvMirror*>(image), from, upto, why);
+                };
+                pool.flush = [&tree_writer, &tree_writer_unwell_said] {
+                    tree_writer.flush();
+                    std::string why;
+                    if (tree_writer.healthy(why)) return true;
+                    if (!tree_writer_unwell_said) {
+                        tree_writer_unwell_said = true;
+                        std::fprintf(stderr, "strata serve: ckpt tree: %s\n", why.c_str());
+                    }
+                    return false;
+                };
+                pool.arena = [&tree_arena_line] {
+                    return tree_arena_line ? tree_arena_line() : std::string("off: the tree's segments come from the heap");
+                };
+                ckpt_serve.set_pool(std::move(pool));
+            }
+        }
         std::vector<int32_t> tree_ids;   // the request's prompt as the tree keeps tokens (the request's own are int64)
         strata::core::ConversationCache conversations(
             o.prompt_cache > 0 ? (size_t) o.conversation_cache_mib * 1024 * 1024 : 0,
@@ -14895,18 +15079,35 @@ int main(int argc, char** argv) {
         }
         auto segpool_kick = [&] {
             if (segpool == nullptr || !segpool_filler) return;
-            const size_t budget = o.prompt_cache > 0 ? (size_t) o.conversation_cache_mib * 1024 * 1024 : 0;
-            const size_t used = conversations.resident_bytes();
+            // (under the tree the arena's budget is the tree's: the segments its branches hold and the warm idle ones together)
+            const size_t budget = ckpt_tree_on ? (size_t) o.ckpt_tree_mib * 1024 * 1024
+                                  : o.prompt_cache > 0 ? (size_t) o.conversation_cache_mib * 1024 * 1024 : 0;
+            const size_t used = ckpt_tree_on ? segpool->live_requested() : conversations.resident_bytes();
             segpool_allow.store(budget > used ? budget - used : 0);
             segpool_filler->kick();
         };
         {
             const long long env_mib = park_segpool_env_mib();   // -1 unset
             const size_t want_mib = env_mib >= 0 ? (size_t) env_mib : park_plan.segpool_mib;
-            if (want_mib > 0 && conversations.enabled()) {
-                const size_t budget = (size_t) o.conversation_cache_mib * 1024 * 1024;
-                const size_t bytes = std::min(want_mib * 1024 * 1024, budget / 4);   // never more than a quarter of the cache
-                segpool = new strata::core::SegmentPool(strata::core::segment_pool_os(), bytes);
+            // ckpt-tree v2 (the design document's §18.6): under the tree the arena IS the tree's budget - not min(2 GiB, a
+            // quarter of the cache) - reserved on the card's NUMA node: every capture writes pages that are warm, on the node
+            // the card reads from, and never marked by the scanner.  The arena is the tree's own and always on with
+            // it (a refused reserve falls back to the heap on its own); STRATA_PARK_SEGPOOL_MIB shapes the park
+            // layer only, which the tree turns off.
+            const bool tree_arena = ckpt_tree_on && stages.empty();
+            if (tree_arena || (want_mib > 0 && conversations.enabled())) {
+                const size_t budget = (size_t) (ckpt_tree_on ? o.ckpt_tree_mib : o.conversation_cache_mib) * 1024 * 1024;
+                // the cache's arena never exceeds a quarter of the cache
+                const size_t bytes = ckpt_tree_on ? budget : std::min(want_mib * 1024 * 1024, budget / 4);
+#if defined(__linux__) && !defined(STRATA_GPU_METAL)
+                // (never destroyed: neither is the arena it serves, and a segment may outlive this scope)
+                TreeArenaOs* const tree_os = ckpt_tree_on ? new TreeArenaOs(ckpt_tree_card_node()) : nullptr;
+                strata::core::SegmentPoolOs& os = tree_os != nullptr ? static_cast<strata::core::SegmentPoolOs&>(*tree_os)
+                                                                     : strata::core::segment_pool_os();
+#else
+                strata::core::SegmentPoolOs& os = strata::core::segment_pool_os();
+#endif
+                segpool = new strata::core::SegmentPool(os, bytes);
                 if (segpool->active() && strata::core::segment_pool_install(segpool)) {
                     pools_budget = ParkPoolsBudget(segpool, &ckpt_pool);
                     const uint64_t floor = (uint64_t) o.conversation_cache_min_free_mib * 1024 * 1024;
@@ -14929,8 +15130,28 @@ int main(int argc, char** argv) {
                     if (std::getenv("STRATA_PARK_TRACE")) std::fprintf(stderr, "strata parktrace: segpool not reserved (%zu MiB wanted)\n", want_mib);
                     segpool = nullptr;   // (the object stays allocated, inert)
                 }
+                if (ckpt_tree_on && segpool != nullptr) {   // (a `ckpt tree:` line: the serve layer's reader knows it)
+                    std::string where = ", the node not known";
+#if defined(__linux__) && !defined(STRATA_GPU_METAL)
+                    if (tree_os->placed()) where = " on the card's NUMA node";
+                    else if (tree_os->node() >= 0) where = " on the engine's own node (the card's was refused)";
+#endif
+                    std::fprintf(stderr, "strata serve: ckpt tree: the arena: %zu MiB reserved%s, no transparent huge pages\n",
+                                 segpool->capacity() >> 20, where.c_str());
+                }
             }
         }
+        // the arena's and the write-back's figures, for a `ckpt tree:` line now and then (CkptServe asks after captures)
+        tree_arena_line = [&] {
+            if (segpool == nullptr) return std::string("off: the tree's segments come from the heap");
+            const strata::core::ConversationKvWriter::Figures f = tree_writer.figures();
+            return strata::program::ckpt_serve::format(
+                "%zu MiB resident, %zu MiB in the tree's branches, %llu of %llu segments out of it; the write-back: %zu branches, "
+                "%llu MiB copied in %.2f s, %zu flushes waited %.0f ms in all",
+                segpool->resident_bytes() >> 20, segpool->live_requested() >> 20, (unsigned long long) segpool->hits(),
+                (unsigned long long) (segpool->hits() + segpool->misses()), (size_t) f.staged, (unsigned long long) (f.bytes >> 20),
+                f.copy_ms / 1000.0, (size_t) f.waits, f.wait_ms);
+        };
         if (conversations.enabled() && (segpool != nullptr || ckpt_pool.on())) conversations.set_pool(&pools_budget);
         if (std::getenv("STRATA_PARK_TRACE"))
             std::fprintf(stderr, "strata parktrace: park pools: segment pool %zu MiB, checkpoint pool %s (ready %zu, cap %zu, %zu MiB each), cache %zu MiB, stages %zu\n",
@@ -15781,7 +16002,7 @@ int main(int argc, char** argv) {
             }
             return true;
         };
-        // ---- ckpt-tree v2 (--ckpt-tree-mib, strata/program/ckpt_tree_serve.hpp): what the module's actions need of the
+        // ---- ckpt-tree v2 (--ckpt, strata/program/ckpt_tree_serve.hpp): what the module's actions need of the
         // serve loop - its host.  A capture's branch is the K/V of the cells since the context's last capture, and the
         // host tree is whole up to it (§3.3): a request that takes another path copies the K/V it shares from the tree,
         // never out of the session it replaces.  The main context reads the main session as it is, with the draft
@@ -15823,9 +16044,16 @@ int main(int argc, char** argv) {
         tree_host.give = [&](ConvCheckpoint&& c) { ckpt_pool.give(std::move(c)); };
         tree_host.topup = [&] { pool_topup(); };
         tree_host.admit = [&](uint64_t need) {   // the RAM floor
-            const auto mem = strata::core::sample_host_memory();
-            return strata::core::conversation_memory_admit(mem ? std::optional<uint64_t>(mem->available) : std::nullopt, need,
-                                                           (uint64_t) o.conversation_cache_min_free_mib << 20);
+            const uint64_t floor = (uint64_t) o.conversation_cache_min_free_mib << 20;
+            const auto fits = [&] {
+                const auto mem = strata::core::sample_host_memory();
+                return strata::core::conversation_memory_admit(mem ? std::optional<uint64_t>(mem->available) : std::nullopt, need, floor);
+            };
+            if (fits()) return true;
+            // ckpt-tree v2 (the design document's §18.6): the arena's idle warm pages go back to the system first, as a park's
+            // do - a capture that fits without them does not make the tree prune for them (the filler warms them again when idle)
+            if (segpool != nullptr && segpool->shrink((size_t) -1) > 0 && fits()) return true;
+            return false;
         };
         tree_host.kv_bytes = [&](strata::core::SessionState& s, const strata::core::QsaState* d, int64_t cells, std::string& why) {
             return strata::core::conversation_kv_range_bytes(s, g, d, cells, why);
@@ -20152,7 +20380,7 @@ int main(int argc, char** argv) {
                 if (!stages.empty() || multi_gpu) { refuse("session files do not support --layer-split"); continue; }
                 if (o.peer_device >= 1) { refuse("session files do not support --peer-device"); continue; }
                 if (o.batch > 0) { refuse("session files do not support --batch (parallel requests)"); continue; }
-                if (!cache_on) { refuse("session files need --prompt-cache > 0, or --ckpt-tree-mib"); continue; }
+                if (!cache_on) { refuse("session files need --prompt-cache > 0, or --ckpt"); continue; }
                 const auto* session_draft = use_mtp ? &mtp.kv_state() : nullptr;
                 if (!ver.wait_commit(err)) {
                     std::printf("ERR %s\n", err.c_str());
@@ -21805,7 +22033,7 @@ int main(int argc, char** argv) {
                     std::printf("ERR restoring a conversation checkpoint failed\n");
                     return 1;
                 } else if (m == Mount::differs) {
-                    std::printf("ERR a mounted node differs from the checkpoint tree (STRATA_CKPT_TREE_VERIFY)\n");
+                    std::printf("ERR a mounted node differs from the checkpoint tree (STRATA_CKPT_VERIFY)\n");
                     std::fflush(stdout);
                     return 1;
                 }

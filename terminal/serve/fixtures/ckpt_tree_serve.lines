@@ -1,215 +1,563 @@
-strata serve: ckpt tree: on, 16384 MiB of host RAM (--ckpt-tree-mib); log format 3; a tool result is a round of tool or user turns with a tool turn in it (the tokenizer's ids 13766, STRATA_CKPT_TREE_TOOL_ROLES, and 846, STRATA_CKPT_TREE_USER_ROLES); the chain of checkpoints and the parked conversations are off
+strata serve: ckpt tree: on, tree 16384 MiB, images 0 MiB, state ring 6 slots (--ckpt 16384:0:6); log format 5; a tool result is a round of tool or user turns with a tool turn in it (the tokenizer's ids 13766 and 846); the chain of checkpoints and the parked conversations are off
+strata serve: ckpt tree: on, tree 16384 MiB, images 4480 MiB, state ring 6 slots (--ckpt 16384:4480:6); log format 5; a tool result is a round of tool or user turns with a tool turn in it (the tokenizer's ids 13766 and 846); the chain of checkpoints and the parked conversations are off
 strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.364 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 0
 strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 1 vertices, 1 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.364 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
 strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 2 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.364 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
 strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 3 vertices, 3 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.364 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: captured the generation end at 70 (no new K/V (it was there)) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 3 vertices, 3 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.364 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.364 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 0
 strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 1 vertices, 1 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.364 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
 strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 2 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.364 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
 strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 3 vertices, 3 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: a request of 80 tokens mounts the session's end (reused 70; the cells agree to 70); 1 node cleared; a tool-result turn, no boundary is kept here; tree: 3 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: captured the prompt end at 76 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 4 vertices, 3 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 3 n 4 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0 3 2 1 76 1 360 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 3 n 4 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0 3 2 1 76 1 360 0.0
 strata serve: ckpt tree: captured the generation end at 90 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 5 vertices, 4 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 4 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0 3 2 1 76 1 360 0.0 4 3 2 90 1 488 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 4 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0 3 2 1 76 1 360 0.0 4 3 2 90 1 488 0.0
 strata serve: ckpt tree: a request of 110 tokens mounts the session's end (reused 90; the cells agree to 90); 2 nodes cleared; tree: 5 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 4 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 0 648 0.0 3 2 1 76 0 360 0.0 4 3 2 90 1 488 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 4 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 0 648 0.0 3 2 1 76 0 360 0.0 4 3 2 90 1 488 0.0
 strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 0
 strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 1 vertices, 1 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
 strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 2 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
 strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 3 vertices, 3 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: a request of 80 tokens mounts a node (reused 70; the cells agree to 0); 1 node cleared; a tool-result turn, no boundary is kept here; tree: 3 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: mounted the node at 70 in 0.0 ms: the K/V of [0, 70) (the cells agreed to 0) from 3 branches of the host tree where the cells did not hold it, the state with it
 strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 0
 strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 1 vertices, 1 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
 strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 2 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
 strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 3 vertices, 3 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: a request of 80 tokens mounts a node (reused 70; the cells agree to 20); 1 node cleared; a tool-result turn, no boundary is kept here; tree: 3 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: mounted the node at 70 in 0.0 ms: the K/V of [20, 70) (the cells agreed to 20) from 3 branches of the host tree where the cells did not hold it, the state with it
 strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 0
 strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 1 vertices, 1 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
 strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 2 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
 strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 3 vertices, 3 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: the stopped read leaves the cells of this prompt's first 10 tokens
 strata serve: ckpt tree: a request of 80 tokens mounts a node (reused 70; the cells agree to 10); 1 node cleared; a tool-result turn, no boundary is kept here; tree: 3 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: mounted the node at 70 in 0.0 ms: the K/V of [8, 70) (the cells agreed to 10) from 3 branches of the host tree where the cells did not hold it, the state with it
 strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 0
 strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 1 vertices, 1 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
 strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 2 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
 strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 3 vertices, 3 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: a request of 80 tokens mounts a node (reused 70; the cells agree to 70); 1 node cleared; a tool-result turn, no boundary is kept here; tree: 3 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: mounted the node at 70 in 0.0 ms: the state with it (the cells agreed to 70: no K/V was moved)
 strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 0
 strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 1 vertices, 1 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
 strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 2 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
 strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 3 vertices, 3 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: a request of 80 tokens mounts a node (reused 70; the cells agree to 0); 1 node cleared; a tool-result turn, no boundary is kept here; tree: 3 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: the node at 70 cannot be mounted (its layout is not the session's): nothing was written, the prompt is read from token 0
 strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 0
 strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 1 vertices, 1 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
 strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 2 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
 strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 3 vertices, 3 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: a request of 80 tokens mounts a node (reused 70; the cells agree to 0); 1 node cleared; a tool-result turn, no boundary is kept here; tree: 3 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: mounting the node at 70: the K/V transfer failed: the copy did not go
 strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.365 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 0
 strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 1 vertices, 1 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
 strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 2 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
 strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 3 vertices, 3 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: a request of 80 tokens mounts a node (reused 70; the cells agree to 0); 1 node cleared; a tool-result turn, no boundary is kept here; tree: 3 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: mounted the node at 70 in 0.0 ms: the K/V of [0, 70) (the cells agreed to 0) from 3 branches of the host tree where the cells did not hold it, the state with it
 strata serve: ckpt tree: verified the node at 70 in 0.0 ms: the running state and the K/V it moved (5 cells, 2 pooled rows, 3 branches) equals the tree's
 strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 0
 strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 1 vertices, 1 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
 strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 2 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
 strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 3 vertices, 3 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: a request of 80 tokens mounts a node (reused 70; the cells agree to 0); 1 node cleared; a tool-result turn, no boundary is kept here; tree: 3 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: mounted the node at 70 in 0.0 ms: the K/V of [0, 70) (the cells agreed to 0) from 3 branches of the host tree where the cells did not hold it, the state with it
 strata serve: ckpt tree: the mount of the node at 70 DIFFERS from the tree: the GDN state of layer 3 differs
 strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 0
 strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 1 vertices, 1 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
 strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 2 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
 strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 3 vertices, 3 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: a request of 80 tokens mounts a node (reused 70; the cells agree to 0); 1 node cleared; a tool-result turn, no boundary is kept here; tree: 3 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: mounted the node at 70 in 0.0 ms: the K/V of [0, 70) (the cells agreed to 0) from 3 branches of the host tree where the cells did not hold it, the state with it
 strata serve: ckpt tree: the mount of the node at 70 DIFFERS from the tree: cell 48 of layer 0 differs
 strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 0
 strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 1 vertices, 1 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
 strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 2 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
 strata serve: ckpt tree: the capture at 70 is skipped: the budget or the RAM floor leaves no room for it (0 MiB wanted, 0 of 1024 MiB used)
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
 strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 0
 strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 1 vertices, 1 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
 strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 2 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
 strata serve: ckpt tree: the capture at 70 is skipped: the pool has no pages for it
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
 strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 0
 strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 1 vertices, 1 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
 strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 2 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
 strata serve: ckpt tree: the capture at 70 is skipped: : the GPU is unwell after the capture's copies
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
 strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 0
 strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 1 vertices, 1 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
 strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 2 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
 strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 3 vertices, 3 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 3 vertices, 3 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip -1 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 4 vertices, 4 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 3 n 4 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0 3 -1 0 30 1 744 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 3 n 4 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0 3 -1 0 30 1 744 0.0
 strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 5 vertices, 5 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 4 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0 3 -1 0 30 1 744 0.0 4 3 1 46 1 520 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 4 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0 3 -1 0 30 1 744 0.0 4 3 1 46 1 520 0.0
 strata serve: ckpt tree: a request of 80 tokens mounts a node (reused 70; the cells agree to 0); 1 node cleared; a tool-result turn, no boundary is kept here; tree: 5 vertices, 4 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 2 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0 3 -1 0 30 1 744 0.0 4 3 1 46 1 520 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0 3 -1 0 30 1 744 0.0 4 3 1 46 1 520 0.0
 strata serve: ckpt tree: mounted the node at 70 in 0.0 ms: the K/V of [0, 70) (the cells agreed to 0) from 3 branches of the host tree where the cells did not hold it, the state with it
 strata serve: ckpt tree: for the capture at 76 the budget lets a tail go: from the leaf at 46 up to 30, 16 tokens of K/V, 1 node, idle 0.0 s, 0 MiB
 strata serve: ckpt tree: captured the prompt end at 76 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 5 vertices, 4 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.366 rate 4500.000 tip 3 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0 3 2 1 76 1 360 0.0 4 -1 0 30 1 744 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 3 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0 3 2 1 76 1 360 0.0 4 -1 0 30 1 744 0.0
 strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.367 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 0
 strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 1 vertices, 1 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.367 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
 strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 2 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.367 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
 strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 3 vertices, 3 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.367 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: captured a stopped request at 80 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 4 vertices, 4 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.367 rate 4500.000 tip 3 n 4 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0 3 2 3 80 1 424 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 3 n 4 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0 3 2 3 80 1 424 0.0
 strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.367 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 0
 strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 1 vertices, 1 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.367 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
 strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 2 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.367 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
 strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 3 vertices, 3 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.367 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.367 rate 4500.000 tip -1 n 0
-strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 1 vertices, 1 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.367 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
-strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 2 vertices, 2 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.367 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
-strata serve: ckpt tree (slot 0): captured the generation end at 250 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 3 vertices, 3 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.367 rate 4500.000 tip 1 others 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 250 1 3528 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: an image of the pool is made for the path up to 0 (1 MiB of room)
+strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 1 vertices, 1 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 2 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 3 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: an image of the pool is made for the path up to 0 (1 MiB of room)
+strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 1 vertices, 1 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 2 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 3 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: a request of 80 tokens mounts a node (reused 70; the cells agree to 0); 1 node cleared; a tool-result turn, no boundary is kept here; tree: 3 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: mounted the node at 70 in 0.0 ms: the K/V of [0, 70) (the cells agreed to 0) from an image of the pool, the state with it
+strata serve: ckpt tree: verified the node at 70 in 0.0 ms: the running state and the K/V it moved (5 cells, 2 pooled rows, 3 branches) equals the tree's
+strata serve: ckpt tree: captured the prompt end at 76 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 4 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 3 n 4 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0 3 2 1 76 1 360 0.0
+strata serve: ckpt tree: captured the generation end at 90 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 5 vertices, 4 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 4 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0 3 2 1 76 1 360 0.0 4 3 2 90 1 488 0.0
+strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: an image of the pool is made for the path up to 0 (1 MiB of room)
+strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 1 vertices, 1 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 2 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 3 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: a request of 80 tokens mounts a node (reused 70; the cells agree to 70); 1 node cleared; a tool-result turn, no boundary is kept here; tree: 3 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: mounted the node at 70 in 0.0 ms: the state with it (the cells agreed to 70: no K/V was moved)
+strata serve: ckpt tree: verified the node at 70 in 0.0 ms: the running state equals the tree's
+strata serve: ckpt tree: captured the prompt end at 76 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 4 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 3 n 4 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0 3 2 1 76 1 360 0.0
+strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: an image of the pool is made for the path up to 0 (1 MiB of room)
+strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 1 vertices, 1 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 2 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 3 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: a request of 80 tokens mounts a node (reused 70; the cells agree to 0); 1 node cleared; a tool-result turn, no boundary is kept here; tree: 3 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: the image of the path could not be copied into the session (the copy did not go): the host tree is read
+strata serve: ckpt tree: mounted the node at 70 in 0.0 ms: the K/V of [0, 70) (the cells agreed to 0) from 3 branches of the host tree where the cells did not hold it, the state with it
+strata serve: ckpt tree: an image of the pool is made for the path up to 70 (1 MiB of room)
+strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: an image of the pool is made for the path up to 0 (1 MiB of room)
+strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 1 vertices, 1 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 2 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 3 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
 strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 3 vertices, 3 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.367 rate 4500.000 tip -1 others 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 250 1 3528 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: the pool lets an image go: the path up to 70 (1 MiB), the least recently used
+strata serve: ckpt tree: an image of the pool is made for the path up to 0 (1 MiB of room)
+strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 4 vertices, 4 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 3 n 4 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0 3 -1 0 30 1 744 0.0
+strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 5 vertices, 5 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 4 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0 3 -1 0 30 1 744 0.0 4 3 1 46 1 520 0.0
+strata serve: ckpt tree: captured the generation end at 60 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 6 vertices, 6 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 5 n 6 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0 3 -1 0 30 1 744 0.0 4 3 1 46 1 520 0.0 5 4 2 60 1 488 0.0
+strata serve: ckpt tree: a request of 80 tokens mounts a node (reused 70; the cells agree to 0); 1 node cleared; a tool-result turn, no boundary is kept here; tree: 6 vertices, 5 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 6 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0 3 -1 0 30 1 744 0.0 4 3 1 46 1 520 0.0 5 4 2 60 1 488 0.0
+strata serve: ckpt tree: mounted the node at 70 in 0.0 ms: the K/V of [0, 70) (the cells agreed to 0) from 3 branches of the host tree where the cells did not hold it, the state with it
+strata serve: ckpt tree: the pool lets an image go: the path up to 60 (1 MiB), the least recently used
+strata serve: ckpt tree: an image of the pool is made for the path up to 70 (1 MiB of room)
+strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: an image of the pool is made for the path up to 0 (1 MiB of room)
+strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 1 vertices, 1 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 2 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 3 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 3 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: an image of the pool is made for the path up to 0 (1 MiB of room)
+strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 4 vertices, 4 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 3 n 4 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0 3 -1 0 30 1 744 0.0
+strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 5 vertices, 5 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 4 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0 3 -1 0 30 1 744 0.0 4 3 1 46 1 520 0.0
+strata serve: ckpt tree: a request of 80 tokens mounts a node (reused 70; the cells agree to 0); 1 node cleared; a tool-result turn, no boundary is kept here; tree: 5 vertices, 4 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 2 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0 3 -1 0 30 1 744 0.0 4 3 1 46 1 520 0.0
+strata serve: ckpt tree: mounted the node at 70 in 0.0 ms: the K/V of [0, 70) (the cells agreed to 0) from an image of the pool, the state with it
+strata serve: ckpt tree: for the capture at 76 the budget lets a tail go: from the leaf at 46 up to 30, 16 tokens of K/V, 1 node, idle 0.0 s, 0 MiB
+strata serve: ckpt tree: captured the prompt end at 76 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 5 vertices, 4 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 3 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0 3 2 1 76 1 360 0.0 4 -1 0 30 1 744 0.0
+strata serve: ckpt tree: a request of 60 tokens mounts a node (reused 30; the cells agree to 0); 0 nodes cleared; a tool-result turn, no boundary is kept here; tree: 5 vertices, 4 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 4 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0 3 2 1 76 1 360 0.0 4 -1 0 30 1 744 0.0
+strata serve: ckpt tree: mounted the node at 30 in 0.0 ms: the K/V of [0, 30) (the cells agreed to 0) from 1 branch of the host tree where the cells did not hold it, the state with it
+strata serve: ckpt tree: an image of the pool goes with its path: up to 46 (1 MiB)
+strata serve: ckpt tree: an image of the pool is made for the path up to 30 (1 MiB of room)
+strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: an image of the pool is made for the path up to 0 (1 MiB of room)
+strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 1 vertices, 1 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 2 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.280 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 3 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: an image of the pool is made for the path up to 46 (1 MiB of room)
+strata serve: ckpt tree: captured the generation end at 65 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 4 vertices, 4 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 3 n 4 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0 3 1 2 65 1 568 0.0
+strata serve: ckpt tree: a request of 75 tokens mounts the session's end (reused 65; the cells agree to 65); 1 node cleared; a tool-result turn, no boundary is kept here; tree: 4 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 3 n 4 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0 3 1 2 65 1 568 0.0
+strata serve: ckpt tree: for the capture at 71 the budget lets a tail go: from the leaf at 70 up to 46, 24 tokens of K/V, 1 node, idle 0.0 s, 0 MiB
+strata serve: ckpt tree: captured the prompt end at 71 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 4 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 3 n 4 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 65 1 568 0.0 3 2 1 71 1 360 0.0
+strata serve: ckpt tree: captured the generation end at 80 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 5 vertices, 4 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 4 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 65 1 568 0.0 3 2 1 71 1 360 0.0 4 3 2 80 1 408 0.0
+strata serve: ckpt tree: a request of 94 tokens mounts a node (reused 80; the cells agree to 0); 2 nodes cleared; a tool-result turn, no boundary is kept here; tree: 5 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 4 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 65 0 568 0.0 3 2 1 71 0 360 0.0 4 3 2 80 1 408 0.0
+strata serve: ckpt tree: mounted the node at 80 in 0.0 ms: the K/V of [0, 80) (the cells agreed to 0) from an image of the pool, the state with it
+strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; tree: 1 vertices, 1 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; tree: 2 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: captured the generation end at 2050 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; tree: 3 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 2050 1 32328 0.0
+strata serve: ckpt tree: captured the generation end at 4050 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; tree: 4 vertices, 4 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 3 n 4 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 2050 1 32328 0.0 3 2 2 4050 1 32264 0.0
+strata serve: ckpt tree: captured the generation end at 6050 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; tree: 5 vertices, 5 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 4 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 2050 1 32328 0.0 3 2 2 4050 1 32264 0.0 4 3 2 6050 1 32264 0.0
+strata serve: ckpt tree: captured the generation end at 8050 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; tree: 6 vertices, 6 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 5 n 6 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 2050 1 32328 0.0 3 2 2 4050 1 32264 0.0 4 3 2 6050 1 32264 0.0 5 4 2 8050 1 32264 0.0
+strata serve: ckpt tree: captured the generation end at 10050 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; tree: 7 vertices, 7 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 6 n 7 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 2050 1 32328 0.0 3 2 2 4050 1 32264 0.0 4 3 2 6050 1 32264 0.0 5 4 2 8050 1 32264 0.0 6 5 2 10050 1 32264 0.0
+strata serve: ckpt tree: captured the generation end at 12050 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; tree: 8 vertices, 8 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 7 n 8 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 2050 1 32328 0.0 3 2 2 4050 1 32264 0.0 4 3 2 6050 1 32264 0.0 5 4 2 8050 1 32264 0.0 6 5 2 10050 1 32264 0.0 7 6 2 12050 1 32264 0.0
+strata serve: ckpt tree: captured the generation end at 14050 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; tree: 9 vertices, 9 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 8 n 9 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 2050 1 32328 0.0 3 2 2 4050 1 32264 0.0 4 3 2 6050 1 32264 0.0 5 4 2 8050 1 32264 0.0 6 5 2 10050 1 32264 0.0 7 6 2 12050 1 32264 0.0 8 7 2 14050 1 32264 0.0
+strata serve: ckpt tree: captured the generation end at 16050 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; tree: 10 vertices, 10 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 9 n 10 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 2050 1 32328 0.0 3 2 2 4050 1 32264 0.0 4 3 2 6050 1 32264 0.0 5 4 2 8050 1 32264 0.0 6 5 2 10050 1 32264 0.0 7 6 2 12050 1 32264 0.0 8 7 2 14050 1 32264 0.0 9 8 2 16050 1 32264 0.0
+strata serve: ckpt tree: an image of the pool is made for the path up to 16050 (2 MiB of room)
+strata serve: ckpt tree: captured the generation end at 18050 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 11 vertices, 11 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 10 n 11 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 2050 1 32328 0.0 3 2 2 4050 1 32264 0.0 4 3 2 6050 1 32264 0.0 5 4 2 8050 1 32264 0.0 6 5 2 10050 1 32264 0.0 7 6 2 12050 1 32264 0.0 8 7 2 14050 1 32264 0.0 9 8 2 16050 1 32264 0.0 10 9 2 18050 1 32264 0.0
+strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: an image of the pool is made for the path up to 0 (1 MiB of room)
+strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 1 vertices, 1 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 2 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 3 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: a request of 90 tokens mounts the session's end (reused 70; the cells agree to 70); 1 node cleared; tree: 3 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: captured the prompt end at 86 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 4 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 3 n 4 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0 3 2 1 86 1 520 0.0
+strata serve: ckpt tree: captured the generation end at 100 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 5 vertices, 4 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 4 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0 3 2 1 86 1 520 0.0 4 3 2 100 1 488 0.0
+strata serve: ckpt tree: a request of 120 tokens mounts the session's end (reused 100; the cells agree to 100); 1 node cleared; tree: 5 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 4 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0 3 2 1 86 0 520 0.0 4 3 2 100 1 488 0.0
+strata serve: ckpt tree: a request of 90 tokens mounts a node (reused 70; the cells agree to 0); 0 nodes cleared; tree: 5 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 2 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0 3 2 1 86 0 520 0.0 4 3 2 100 1 488 0.0
+strata serve: ckpt tree: mounted the node at 70 in 0.0 ms: the K/V of [0, 70) (the cells agreed to 0) from an image of the pool, the state with it
+strata serve: ckpt tree: verified the node at 70 in 0.0 ms: the running state and the K/V it moved (5 cells, 2 pooled rows, 3 branches) equals the tree's
+strata serve: ckpt tree: captured the prompt end at 86 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 6 vertices, 4 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 5 n 6 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0 3 2 1 86 0 520 0.0 4 3 2 100 1 488 0.0 5 2 1 86 1 520 0.0
+strata serve: ckpt tree: a request of 120 tokens mounts a node (reused 100; the cells agree to 0); 0 nodes cleared; tree: 6 vertices, 4 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 4 n 6 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0 3 2 1 86 0 520 0.0 4 3 2 100 1 488 0.0 5 2 1 86 1 520 0.0
+strata serve: ckpt tree: mounted the node at 100 in 0.0 ms: the K/V of [0, 100) (the cells agreed to 0) from 5 branches of the host tree where the cells did not hold it, the state with it
+strata serve: ckpt tree: an image of the pool is made for the path up to 100 (1 MiB of room)
+strata serve: ckpt tree: verified the node at 100 in 0.0 ms: the running state and the K/V it moved (5 cells, 2 pooled rows, 5 branches) equals the tree's
+strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: an image of the pool is made for the path up to 0 (1 MiB of room)
+strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 1 vertices, 1 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 2 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: captured the generation end at 450 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 3 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0
+strata serve: ckpt tree: captured the generation end at 850 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 4 vertices, 4 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 3 n 4 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 1250 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 5 vertices, 5 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 4 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 1650 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 6 vertices, 6 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 5 n 6 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 2050 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 7 vertices, 7 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 6 n 7 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 2450 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 8 vertices, 8 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 7 n 8 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 2850 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 9 vertices, 9 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 8 n 9 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0 8 7 2 2850 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 3250 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 10 vertices, 10 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 9 n 10 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0 8 7 2 2850 1 6664 0.0 9 8 2 3250 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 3650 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 11 vertices, 11 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 10 n 11 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0 8 7 2 2850 1 6664 0.0 9 8 2 3250 1 6664 0.0 10 9 2 3650 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 4050 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 12 vertices, 12 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 11 n 12 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0 8 7 2 2850 1 6664 0.0 9 8 2 3250 1 6664 0.0 10 9 2 3650 1 6664 0.0 11 10 2 4050 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 4450 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 13 vertices, 13 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 12 n 13 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0 8 7 2 2850 1 6664 0.0 9 8 2 3250 1 6664 0.0 10 9 2 3650 1 6664 0.0 11 10 2 4050 1 6664 0.0 12 11 2 4450 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 4850 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 14 vertices, 14 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 13 n 14 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0 8 7 2 2850 1 6664 0.0 9 8 2 3250 1 6664 0.0 10 9 2 3650 1 6664 0.0 11 10 2 4050 1 6664 0.0 12 11 2 4450 1 6664 0.0 13 12 2 4850 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 5250 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 15 vertices, 15 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 14 n 15 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0 8 7 2 2850 1 6664 0.0 9 8 2 3250 1 6664 0.0 10 9 2 3650 1 6664 0.0 11 10 2 4050 1 6664 0.0 12 11 2 4450 1 6664 0.0 13 12 2 4850 1 6664 0.0 14 13 2 5250 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 5650 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 16 vertices, 16 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 15 n 16 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0 8 7 2 2850 1 6664 0.0 9 8 2 3250 1 6664 0.0 10 9 2 3650 1 6664 0.0 11 10 2 4050 1 6664 0.0 12 11 2 4450 1 6664 0.0 13 12 2 4850 1 6664 0.0 14 13 2 5250 1 6664 0.0 15 14 2 5650 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 6050 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 17 vertices, 17 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 16 n 17 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0 8 7 2 2850 1 6664 0.0 9 8 2 3250 1 6664 0.0 10 9 2 3650 1 6664 0.0 11 10 2 4050 1 6664 0.0 12 11 2 4450 1 6664 0.0 13 12 2 4850 1 6664 0.0 14 13 2 5250 1 6664 0.0 15 14 2 5650 1 6664 0.0 16 15 2 6050 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 6450 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 18 vertices, 18 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 17 n 18 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0 8 7 2 2850 1 6664 0.0 9 8 2 3250 1 6664 0.0 10 9 2 3650 1 6664 0.0 11 10 2 4050 1 6664 0.0 12 11 2 4450 1 6664 0.0 13 12 2 4850 1 6664 0.0 14 13 2 5250 1 6664 0.0 15 14 2 5650 1 6664 0.0 16 15 2 6050 1 6664 0.0 17 16 2 6450 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 6850 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 19 vertices, 19 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 18 n 19 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0 8 7 2 2850 1 6664 0.0 9 8 2 3250 1 6664 0.0 10 9 2 3650 1 6664 0.0 11 10 2 4050 1 6664 0.0 12 11 2 4450 1 6664 0.0 13 12 2 4850 1 6664 0.0 14 13 2 5250 1 6664 0.0 15 14 2 5650 1 6664 0.0 16 15 2 6050 1 6664 0.0 17 16 2 6450 1 6664 0.0 18 17 2 6850 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 7250 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 20 vertices, 20 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 19 n 20 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0 8 7 2 2850 1 6664 0.0 9 8 2 3250 1 6664 0.0 10 9 2 3650 1 6664 0.0 11 10 2 4050 1 6664 0.0 12 11 2 4450 1 6664 0.0 13 12 2 4850 1 6664 0.0 14 13 2 5250 1 6664 0.0 15 14 2 5650 1 6664 0.0 16 15 2 6050 1 6664 0.0 17 16 2 6450 1 6664 0.0 18 17 2 6850 1 6664 0.0 19 18 2 7250 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 7650 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 21 vertices, 21 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 20 n 21 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0 8 7 2 2850 1 6664 0.0 9 8 2 3250 1 6664 0.0 10 9 2 3650 1 6664 0.0 11 10 2 4050 1 6664 0.0 12 11 2 4450 1 6664 0.0 13 12 2 4850 1 6664 0.0 14 13 2 5250 1 6664 0.0 15 14 2 5650 1 6664 0.0 16 15 2 6050 1 6664 0.0 17 16 2 6450 1 6664 0.0 18 17 2 6850 1 6664 0.0 19 18 2 7250 1 6664 0.0 20 19 2 7650 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 8050 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 22 vertices, 22 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 21 n 22 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0 8 7 2 2850 1 6664 0.0 9 8 2 3250 1 6664 0.0 10 9 2 3650 1 6664 0.0 11 10 2 4050 1 6664 0.0 12 11 2 4450 1 6664 0.0 13 12 2 4850 1 6664 0.0 14 13 2 5250 1 6664 0.0 15 14 2 5650 1 6664 0.0 16 15 2 6050 1 6664 0.0 17 16 2 6450 1 6664 0.0 18 17 2 6850 1 6664 0.0 19 18 2 7250 1 6664 0.0 20 19 2 7650 1 6664 0.0 21 20 2 8050 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 8450 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 23 vertices, 23 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 22 n 23 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0 8 7 2 2850 1 6664 0.0 9 8 2 3250 1 6664 0.0 10 9 2 3650 1 6664 0.0 11 10 2 4050 1 6664 0.0 12 11 2 4450 1 6664 0.0 13 12 2 4850 1 6664 0.0 14 13 2 5250 1 6664 0.0 15 14 2 5650 1 6664 0.0 16 15 2 6050 1 6664 0.0 17 16 2 6450 1 6664 0.0 18 17 2 6850 1 6664 0.0 19 18 2 7250 1 6664 0.0 20 19 2 7650 1 6664 0.0 21 20 2 8050 1 6664 0.0 22 21 2 8450 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 8850 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 24 vertices, 24 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 23 n 24 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0 8 7 2 2850 1 6664 0.0 9 8 2 3250 1 6664 0.0 10 9 2 3650 1 6664 0.0 11 10 2 4050 1 6664 0.0 12 11 2 4450 1 6664 0.0 13 12 2 4850 1 6664 0.0 14 13 2 5250 1 6664 0.0 15 14 2 5650 1 6664 0.0 16 15 2 6050 1 6664 0.0 17 16 2 6450 1 6664 0.0 18 17 2 6850 1 6664 0.0 19 18 2 7250 1 6664 0.0 20 19 2 7650 1 6664 0.0 21 20 2 8050 1 6664 0.0 22 21 2 8450 1 6664 0.0 23 22 2 8850 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 9250 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 25 vertices, 25 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 24 n 25 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0 8 7 2 2850 1 6664 0.0 9 8 2 3250 1 6664 0.0 10 9 2 3650 1 6664 0.0 11 10 2 4050 1 6664 0.0 12 11 2 4450 1 6664 0.0 13 12 2 4850 1 6664 0.0 14 13 2 5250 1 6664 0.0 15 14 2 5650 1 6664 0.0 16 15 2 6050 1 6664 0.0 17 16 2 6450 1 6664 0.0 18 17 2 6850 1 6664 0.0 19 18 2 7250 1 6664 0.0 20 19 2 7650 1 6664 0.0 21 20 2 8050 1 6664 0.0 22 21 2 8450 1 6664 0.0 23 22 2 8850 1 6664 0.0 24 23 2 9250 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 9650 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 26 vertices, 26 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 25 n 26 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0 8 7 2 2850 1 6664 0.0 9 8 2 3250 1 6664 0.0 10 9 2 3650 1 6664 0.0 11 10 2 4050 1 6664 0.0 12 11 2 4450 1 6664 0.0 13 12 2 4850 1 6664 0.0 14 13 2 5250 1 6664 0.0 15 14 2 5650 1 6664 0.0 16 15 2 6050 1 6664 0.0 17 16 2 6450 1 6664 0.0 18 17 2 6850 1 6664 0.0 19 18 2 7250 1 6664 0.0 20 19 2 7650 1 6664 0.0 21 20 2 8050 1 6664 0.0 22 21 2 8450 1 6664 0.0 23 22 2 8850 1 6664 0.0 24 23 2 9250 1 6664 0.0 25 24 2 9650 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 10050 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 27 vertices, 27 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 26 n 27 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0 8 7 2 2850 1 6664 0.0 9 8 2 3250 1 6664 0.0 10 9 2 3650 1 6664 0.0 11 10 2 4050 1 6664 0.0 12 11 2 4450 1 6664 0.0 13 12 2 4850 1 6664 0.0 14 13 2 5250 1 6664 0.0 15 14 2 5650 1 6664 0.0 16 15 2 6050 1 6664 0.0 17 16 2 6450 1 6664 0.0 18 17 2 6850 1 6664 0.0 19 18 2 7250 1 6664 0.0 20 19 2 7650 1 6664 0.0 21 20 2 8050 1 6664 0.0 22 21 2 8450 1 6664 0.0 23 22 2 8850 1 6664 0.0 24 23 2 9250 1 6664 0.0 25 24 2 9650 1 6664 0.0 26 25 2 10050 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 10450 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 28 vertices, 28 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 27 n 28 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0 8 7 2 2850 1 6664 0.0 9 8 2 3250 1 6664 0.0 10 9 2 3650 1 6664 0.0 11 10 2 4050 1 6664 0.0 12 11 2 4450 1 6664 0.0 13 12 2 4850 1 6664 0.0 14 13 2 5250 1 6664 0.0 15 14 2 5650 1 6664 0.0 16 15 2 6050 1 6664 0.0 17 16 2 6450 1 6664 0.0 18 17 2 6850 1 6664 0.0 19 18 2 7250 1 6664 0.0 20 19 2 7650 1 6664 0.0 21 20 2 8050 1 6664 0.0 22 21 2 8450 1 6664 0.0 23 22 2 8850 1 6664 0.0 24 23 2 9250 1 6664 0.0 25 24 2 9650 1 6664 0.0 26 25 2 10050 1 6664 0.0 27 26 2 10450 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 10850 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 29 vertices, 29 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.281 rate 4500.000 tip 28 n 29 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0 8 7 2 2850 1 6664 0.0 9 8 2 3250 1 6664 0.0 10 9 2 3650 1 6664 0.0 11 10 2 4050 1 6664 0.0 12 11 2 4450 1 6664 0.0 13 12 2 4850 1 6664 0.0 14 13 2 5250 1 6664 0.0 15 14 2 5650 1 6664 0.0 16 15 2 6050 1 6664 0.0 17 16 2 6450 1 6664 0.0 18 17 2 6850 1 6664 0.0 19 18 2 7250 1 6664 0.0 20 19 2 7650 1 6664 0.0 21 20 2 8050 1 6664 0.0 22 21 2 8450 1 6664 0.0 23 22 2 8850 1 6664 0.0 24 23 2 9250 1 6664 0.0 25 24 2 9650 1 6664 0.0 26 25 2 10050 1 6664 0.0 27 26 2 10450 1 6664 0.0 28 27 2 10850 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 11250 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 30 vertices, 30 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.282 rate 4500.000 tip 29 n 30 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0 8 7 2 2850 1 6664 0.0 9 8 2 3250 1 6664 0.0 10 9 2 3650 1 6664 0.0 11 10 2 4050 1 6664 0.0 12 11 2 4450 1 6664 0.0 13 12 2 4850 1 6664 0.0 14 13 2 5250 1 6664 0.0 15 14 2 5650 1 6664 0.0 16 15 2 6050 1 6664 0.0 17 16 2 6450 1 6664 0.0 18 17 2 6850 1 6664 0.0 19 18 2 7250 1 6664 0.0 20 19 2 7650 1 6664 0.0 21 20 2 8050 1 6664 0.0 22 21 2 8450 1 6664 0.0 23 22 2 8850 1 6664 0.0 24 23 2 9250 1 6664 0.0 25 24 2 9650 1 6664 0.0 26 25 2 10050 1 6664 0.0 27 26 2 10450 1 6664 0.0 28 27 2 10850 1 6664 0.0 29 28 2 11250 1 6664 0.0
+strata serve: ckpt tree: captured the generation end at 11650 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 31 vertices, 31 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.282 rate 4500.000 tip 30 n 31 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0 8 7 2 2850 1 6664 0.0 9 8 2 3250 1 6664 0.0 10 9 2 3650 1 6664 0.0 11 10 2 4050 1 6664 0.0 12 11 2 4450 1 6664 0.0 13 12 2 4850 1 6664 0.0 14 13 2 5250 1 6664 0.0 15 14 2 5650 1 6664 0.0 16 15 2 6050 1 6664 0.0 17 16 2 6450 1 6664 0.0 18 17 2 6850 1 6664 0.0 19 18 2 7250 1 6664 0.0 20 19 2 7650 1 6664 0.0 21 20 2 8050 1 6664 0.0 22 21 2 8450 1 6664 0.0 23 22 2 8850 1 6664 0.0 24 23 2 9250 1 6664 0.0 25 24 2 9650 1 6664 0.0 26 25 2 10050 1 6664 0.0 27 26 2 10450 1 6664 0.0 28 27 2 10850 1 6664 0.0 29 28 2 11250 1 6664 0.0 30 29 2 11650 1 6664 0.0
+strata serve: ckpt tree: the image of the path up to 11650 is grown (2 MiB of room)
+strata serve: ckpt tree: captured the generation end at 16650 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 32 vertices, 32 nodes, 0 MiB
+strata serve: ckpt tree: the arena: 16000 MiB resident, 11000 MiB in the tree's branches, 700 of 702 segments out of it; the write-back: 40 branches, 900 MiB copied in 0.21 s, 3 flushes waited 12 ms in all; the pool: 1 image, 2 of 4 MiB on the card
+strata serve: ckpt tree: structure v1 now 1797061922.282 rate 4500.000 tip 31 n 32 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 450 1 6728 0.0 3 2 2 850 1 6664 0.0 4 3 2 1250 1 6664 0.0 5 4 2 1650 1 6664 0.0 6 5 2 2050 1 6664 0.0 7 6 2 2450 1 6664 0.0 8 7 2 2850 1 6664 0.0 9 8 2 3250 1 6664 0.0 10 9 2 3650 1 6664 0.0 11 10 2 4050 1 6664 0.0 12 11 2 4450 1 6664 0.0 13 12 2 4850 1 6664 0.0 14 13 2 5250 1 6664 0.0 15 14 2 5650 1 6664 0.0 16 15 2 6050 1 6664 0.0 17 16 2 6450 1 6664 0.0 18 17 2 6850 1 6664 0.0 19 18 2 7250 1 6664 0.0 20 19 2 7650 1 6664 0.0 21 20 2 8050 1 6664 0.0 22 21 2 8450 1 6664 0.0 23 22 2 8850 1 6664 0.0 24 23 2 9250 1 6664 0.0 25 24 2 9650 1 6664 0.0 26 25 2 10050 1 6664 0.0 27 26 2 10450 1 6664 0.0 28 27 2 10850 1 6664 0.0 29 28 2 11250 1 6664 0.0 30 29 2 11650 1 6664 0.0 31 30 2 16650 1 80264 0.0
+strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.282 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: no image with room for 16384 cells (1 MiB): the card has not 1 MiB more to give
+strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; tree: 1 vertices, 1 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.282 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: no image with room for 16384 cells (1 MiB): the card has not 1 MiB more to give
+strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; tree: 2 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.282 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.282 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: no image with room for 16384 cells (1 MiB): the pool's 0 MiB are taken
+strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; tree: 1 vertices, 1 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.282 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: no image with room for 16384 cells (1 MiB): the pool's 0 MiB are taken
+strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; tree: 2 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.282 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.282 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: an image of the pool is made for the path up to 0 (1 MiB of room)
+strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 1 vertices, 1 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.282 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 2 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.282 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: the capture at 70 is skipped: the copy did not go
+strata serve: ckpt tree: structure v1 now 1797061922.282 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.282 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: an image of the pool is made for the path up to 0 (1 MiB of room)
+strata serve: ckpt tree: the write-back declines the branch of the capture at 30 (the image does not hold these cells): it is copied out as before
+strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; tree: 1 vertices, 1 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.282 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: the write-back declines the branch of the capture at 46 (the image does not hold these cells): it is copied out as before
+strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; tree: 2 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.282 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: an image of the pool is made for the path up to 0 (1 MiB of room)
+strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 1 vertices, 1 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 2 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 3 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: a request of 80 tokens mounts a node (reused 70; the cells agree to 0); 1 node cleared; a tool-result turn, no boundary is kept here; tree: 3 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: a branch's write-back failed: the tree's nodes and branches go too, and the prompt is read from token 0
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: an image of the pool is made for the path up to 0 (1 MiB of room)
+strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 1 vertices, 1 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 2 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 3 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: an image of the pool is made for the path up to 46 (1 MiB of room)
+strata serve: ckpt tree: captured the generation end at 65 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 4 vertices, 4 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 3 n 4 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0 3 1 2 65 1 568 0.0
+strata serve: ckpt tree: a request of 75 tokens mounts the session's end (reused 65; the cells agree to 65); 1 node cleared; a tool-result turn, no boundary is kept here; tree: 4 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 3 n 4 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0 3 1 2 65 1 568 0.0
+strata serve: ckpt tree: for the capture at 71 the budget lets a tail go: from the leaf at 70 up to 46, 24 tokens of K/V, 1 node, idle 0.0 s, 0 MiB
+strata serve: ckpt tree: a branch's write-back failed: the tree's nodes and branches go too
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: an image of the pool is made for the path up to 0 (1 MiB of room)
+strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 1 vertices, 1 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 2 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 3 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: a request of 80 tokens mounts the session's end (reused 70; the cells agree to 70); 1 node cleared; a tool-result turn, no boundary is kept here; tree: 3 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: captured the prompt end at 76 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 4 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 3 n 4 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0 3 2 1 76 1 360 0.0
+strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: an image of the pool is made for the path up to 0 (1 MiB of room)
+strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 1 vertices, 1 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; the branch's K/V is written back in the background; tree: 2 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree (slot 0): captured the generation end at 250 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; tree: 3 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 1 others 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 250 1 3528 0.0
+strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; tree: 1 vertices, 1 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; tree: 2 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree: captured the generation end at 70 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0, image 0.0; tree: 3 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: a request of 80 tokens mounts a node (reused 70; the cells agree to 0); 1 node cleared; a tool-result turn, no boundary is kept here; tree: 3 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 0 520 0.0 2 1 2 70 1 648 0.0
+strata serve: ckpt tree: mounted the node at 70 in 0.0 ms: the K/V of [0, 70) (the cells agreed to 0) from 3 branches of the host tree where the cells did not hold it, the state with it
+strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 0 vertices, 0 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip -1 n 0
+strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 1 vertices, 1 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 0 n 1 0 -1 0 30 1 744 0.0
+strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 2 vertices, 2 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 1 n 2 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0
+strata serve: ckpt tree (slot 0): captured the generation end at 250 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 3 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 1 others 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 250 1 3528 0.0
+strata serve: ckpt tree: a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; tree: 3 vertices, 3 nodes, 0 MiB
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip -1 others 2 n 3 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 250 1 3528 0.0
 strata serve: ckpt tree: captured the root at 30 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 4 vertices, 4 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.367 rate 4500.000 tip 3 others 2 n 4 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 250 1 3528 0.0 3 -1 0 30 1 744 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 3 others 2 n 4 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 250 1 3528 0.0 3 -1 0 30 1 744 0.0
 strata serve: ckpt tree: captured the prompt end at 46 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 5 vertices, 5 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.367 rate 4500.000 tip 4 others 2 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 250 1 3528 0.0 3 -1 0 30 1 744 0.0 4 3 1 46 1 520 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 4 others 2 n 5 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 250 1 3528 0.0 3 -1 0 30 1 744 0.0 4 3 1 46 1 520 0.0
 strata serve: ckpt tree: captured the generation end at 60 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 6 vertices, 6 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.367 rate 4500.000 tip 5 others 2 n 6 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 250 1 3528 0.0 3 -1 0 30 1 744 0.0 4 3 1 46 1 520 0.0 5 4 2 60 1 488 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 5 others 2 n 6 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 250 1 3528 0.0 3 -1 0 30 1 744 0.0 4 3 1 46 1 520 0.0 5 4 2 60 1 488 0.0
 strata serve: ckpt tree: a request of 70 tokens mounts the session's end (reused 60; the cells agree to 60); 1 node cleared; a tool-result turn, no boundary is kept here; tree: 6 vertices, 5 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.367 rate 4500.000 tip 5 others 2 n 6 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 250 1 3528 0.0 3 -1 0 30 1 744 0.0 4 3 1 46 0 520 0.0 5 4 2 60 1 488 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 5 others 2 n 6 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 250 1 3528 0.0 3 -1 0 30 1 744 0.0 4 3 1 46 0 520 0.0 5 4 2 60 1 488 0.0
 strata serve: ckpt tree: the capture at 66 is skipped: the budget or the RAM floor leaves no room for it (0 MiB wanted, 0 of 0 MiB used)
-strata serve: ckpt tree: structure v1 now 1796804350.367 rate 4500.000 tip 5 others 2 n 6 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 250 1 3528 0.0 3 -1 0 30 1 744 0.0 4 3 1 46 0 520 0.0 5 4 2 60 1 488 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 5 others 2 n 6 0 -1 0 30 1 744 0.0 1 0 1 46 1 520 0.0 2 1 2 250 1 3528 0.0 3 -1 0 30 1 744 0.0 4 3 1 46 0 520 0.0 5 4 2 60 1 488 0.0
 strata serve: ckpt tree: for the capture at 66 the budget lets a tail go: from the leaf at 250 up to 30, 220 tokens of K/V, 2 nodes, idle 0.0 s, 0 MiB
 strata serve: ckpt tree: captured the prompt end at 66 (K/V of the branch, the state) in 0.0 ms: sync 0.0, state 0.0, K/V 0.0; tree: 5 vertices, 4 nodes, 0 MiB
-strata serve: ckpt tree: structure v1 now 1796804350.367 rate 4500.000 tip 4 n 5 0 -1 0 30 1 744 0.0 1 -1 0 30 1 744 0.0 2 1 1 46 0 520 0.0 3 2 2 60 1 488 0.0 4 3 1 66 1 360 0.0
+strata serve: ckpt tree: structure v1 now 1797061922.283 rate 4500.000 tip 4 n 5 0 -1 0 30 1 744 0.0 1 -1 0 30 1 744 0.0 2 1 1 46 0 520 0.0 3 2 2 60 1 488 0.0 4 3 1 66 1 360 0.0

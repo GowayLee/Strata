@@ -20,7 +20,10 @@ places of a serve layer:
      written down - positions and counts, never a conversation's text.
 
 The lines have a number: the engine's startup line says `log format N` (kLogFormat in engine/include/strata/program/
-ckpt_tree_serve.hpp), and this reader is written for formats up to KNOWN_FORMAT.  A `ckpt tree` line that none of the
+ckpt_tree_serve.hpp), and this reader is written for formats up to KNOWN_FORMAT.  Format 4 is the pool's: images of the
+tree's paths in VRAM (--ckpt-tree-images; a capture's branch goes device to device into one and is written back into the
+host tree in the background, a request that comes back through the path mounts from it), the host arena the tree's K/V
+segments come out of (--ckpt-tree-arena), and a capture's times by step.  A `ckpt tree` line that none of the
 patterns here knows is counted (`unclaimed`), and an engine with a newer format than this reader is said so in the log
 once: the tree works either way, a number or two is missing.  The two sides are held together by tests: the engine's
 ckpt_tree_serve_test hands out the lines it wrote (STRATA_CKPT_SERVE_TEST_LINES=<file>), and
@@ -37,7 +40,7 @@ from array import array
 from collections import deque
 
 MIB = 1048576
-KNOWN_FORMAT = 3                    # the engine's kLogFormat this reader's patterns are written for
+KNOWN_FORMAT = 5                    # the engine's kLogFormat this reader's patterns are written for
 SEAM_MAX = 8 * MIB                  # the seam log: over this it is moved to .1 (a line per seam: it seldom grows here)
 SEAM_KEEP = 8                       # SeamLog keeps the last engine requests: a request that comes back to a chain after others still finds its reply
 SEAM_WINDOW = 64                    # how many tokens on either side of a seam are compared as text
@@ -57,11 +60,27 @@ def _fresh():
     return {"on": False,                     # the engine's startup line was read: its conversation cache is the tree
             "log_format": None,              # that line's `log format N` (KNOWN_FORMAT and less: every line is read here)
             "budget_mib": None,
+            "images_mib": None,              # the startup line's `images N MiB` (the pool's budget in VRAM; None: no images)
+            "ring_slots": None,              # the startup line's `state ring N slots` (0: the ring is off)
+            "spec": None,                    # the startup line's `--ckpt` text as the engine took it
             "tool_roles": None, "user_roles": None,   # the startup line's: the token ids the engine takes for `tool` and `user`
             "vertices": 0, "nodes": 0, "bytes": 0,       # the last line's tree: ...
             "mounts": {"session_end": 0, "node": 0, "nothing": 0},    # at the session's end / at a node of the tree / the whole prompt read
-            "mounts_kv": 0,                  # mounts that moved K/V back from the tree
+            "mounts_kv": 0,                  # mounts that moved K/V back from the host tree
             "kv_tokens_moved": 0,            # that K/V, in tokens
+            "mounts_image": 0,               # mounts that took the K/V from an image of the pool (device to device)
+            "image_tokens": 0,               # that K/V, in tokens
+            "pool": {"made": 0, "grown": 0, "evicted": 0, "gone": 0, "refused": 0, "failed": 0, "declined": 0,
+                     "last_refused": None, "last_declined": None},
+                                             # images made for a path, grown, let go by the pool's budget, gone with their path;
+                                             # not made for want of room (the last one's reason); a copy that failed
+            "staged": 0,                     # captures whose branch the write-back took to the host tree in the background
+            "writeback_failed": 0,           # ... and the write-backs that failed (the tree's nodes went with them)
+            "arena": None,                   # the last `the arena:` figures (every 32 captures): {"resident_mib", "live_mib",
+                                             # "segments", "segment_hits", "staged", "mib", "s", "flushes", "wait_ms"}
+            "pool_live": None,              # ... with the pool's figures, when the engine has images: {"images", "mib", "budget_mib"}
+            "capture_ms": {"sum": 0.0, "max": 0.0, "sync": 0.0, "state": 0.0, "kv": 0.0, "image": 0.0},
+                                             # the captures' times by step (ms; a rate comes of them and the lines' positions)
             "mount_ms_last": None, "mount_ms_max": 0.0,
             "captures": {"root": 0, "prompt_end": 0, "generation_end": 0, "stopped": 0},
             "slot_captures": 0,              # generation ends taken from a batch slot's session (--batch)
@@ -73,6 +92,7 @@ def _fresh():
             "stopped_reads": 0,              # reads stopped inside a chunk: the cells of what was read stay
             "mount_failures": 0, "verifies": 0, "verify_ms_max": 0.0, "differs": 0,
             "last_event": None, "last_tokens": None, "last_at": None,   # captured / mounted: a position, and when
+            "capture_ms_last": None,        # the last capture's whole time (ms)
             "unclaimed": 0, "last_unclaimed": None,   # ckpt tree lines no pattern here knows; the last one's text
             "structure": None}               # the last structure line's shape: {"at": the engine's epoch, "rate", "tip",
                                                  # "others" (the batch slots' tips), "nodes"}; a node
@@ -82,9 +102,16 @@ def _fresh():
 class TreeLog:
     """The engine's ckpt tree lines, read as ConvCacheLog reads its own: from where the engine's current run starts in
     the log (`start`), whole lines, what is new since the last poll; another run (another path or start) starts over."""
-    ON = re.compile(r"strata serve: ckpt tree: on, (\d+) MiB of host RAM \(--ckpt-tree-mib\); log format (\d+); "
+    # format 5: the one --ckpt flag, the three budgets named and the flag echoed; the role words compiled in
+    ON = re.compile(r"strata serve: ckpt tree: on, tree (\d+) MiB, images (\d+) MiB, state ring (\d+) slots "
+                    r"\(--ckpt ([\d:]+)\); log format (\d+); a tool result is a round of tool or user turns with a tool "
+                    r"turn in it \(the tokenizer's ids ([\d,]+) and ([\d,]+)\)")
+    # formats 3 and 4 (an older log on the disk): the budgets were flags of their own and the role words came of
+    # environment variables
+    ON_FMT4 = re.compile(r"strata serve: ckpt tree: on, (\d+) MiB of host RAM \(--ckpt-tree-mib\); log format (\d+); "
                     r"a tool result is a round of tool or user turns with a tool turn in it \(the tokenizer's ids ([\d,]+), "
-                    r"STRATA_CKPT_TREE_TOOL_ROLES, and ([\d,]+), STRATA_CKPT_TREE_USER_ROLES\)")
+                    r"STRATA_CKPT_TREE_TOOL_ROLES, and ([\d,]+), STRATA_CKPT_TREE_USER_ROLES\)(?:; images (\d+) MiB "
+                    r"\(--ckpt-tree-images\))?")
     HEAD = re.compile(r"strata serve: ckpt tree(?: \(slot (\d+)\))?: (.*)$")   # [the slot (a batch slot's capture), the line's text]
     TAIL = re.compile(r"tree: (\d+) vertices, (\d+) nodes, (\d+) MiB")
     STRUCT = re.compile(r"structure v1 now ([\d.]+) rate ([\d.]+) tip (-?\d+)(?: others (-?[\d,]+))? n (\d+)(?: (.*))?$")
@@ -92,13 +119,38 @@ class TreeLog:
                        r"\(reused (\d+); the cells agree to (\d+)\); (\d+) nodes? cleared(; a tool-result turn, no boundary is kept here)?")
     MOUNTED_KV = re.compile(r"mounted the node at (\d+) in ([\d.]+) ms: the K/V of \[(\d+), (\d+)\) \(the cells agreed to (\d+)\) "
                             r"from (\d+) branch(?:es)? of the host tree")
+    MOUNTED_IMAGE = re.compile(r"mounted the node at (\d+) in ([\d.]+) ms: the K/V of \[(\d+), (\d+)\) \(the cells agreed to (\d+)\) "
+                                r"from an image of the pool")
     MOUNTED_STATE = re.compile(r"mounted the node at (\d+) in ([\d.]+) ms: the state with it")
+    IMAGE_NOT_COPIED = re.compile(r"the image of the path could not be copied into the session \((.*)\): the host tree is read")
     CANNOT = re.compile(r"the node at (\d+) cannot be mounted")
     TRANSFER_FAILED = re.compile(r"mounting the node at (\d+): the K/V transfer failed")
     VERIFIED = re.compile(r"verified the node at (\d+) in ([\d.]+) ms")
     DIFFERS = re.compile(r"the mount of the node at (\d+) DIFFERS from the tree")
     CAPTURE = re.compile(r"captured (the root|the prompt end|the generation end|a stopped request) at (\d+) "
-                         r"\((K/V of the branch|no new K/V)(, the state)?(?: \(it was there\))?\) in ([\d.]+) ms")
+                         r"\((K/V of the branch|no new K/V)(, the state)?(?: \(it was there\))?\) in ([\d.]+) ms"
+                         r"(?:: sync ([\d.]+), state ([\d.]+), K/V ([\d.]+)(?:, image ([\d.]+))?"
+                         r"(; the branch's K/V is written back in the background)?)?")
+    STAGED = re.compile(r"the branch's K/V is written back in the background")
+    # the pool of images: one made for a path, grown, let go by the budget, gone with its path; none for want of room
+    IMAGE_MADE = re.compile(r"an image of the pool is made for the path up to (\d+) \((\d+) MiB of room\)")
+    IMAGE_GROWN = re.compile(r"the image of the path up to (\d+) is grown \((\d+) MiB of room\)")
+    IMAGE_EVICTED = re.compile(r"the pool lets an image go: the path up to (\d+) \((\d+) MiB\), the least recently used")
+    IMAGE_GONE = re.compile(r"an image of the pool goes with its path: up to (\d+) \((\d+) MiB\)")
+    NO_IMAGE = re.compile(r"no image with room for \d+ cells \(\d+ MiB\): (.*)$")
+    IMAGE_FAILED = re.compile(r"the image of the path up to \d+ could not be (?:filled from the session|grown) \((.*)\)")
+    NO_IMAGES = re.compile(r"no images \((?:--ckpt-tree-images )?\d+ MiB asked\): (.*)$")
+    DECLINED = re.compile(r"the write-back declines the branch of the capture at (\d+) \((.*)\): it is copied out as before")
+    # a write-back that failed: its reason (the engine's own line, with the copy's error) and what went with it
+    WRITEBACK_FAILED = re.compile(r"a branch's write-back failed(?: \((.*)\))?"
+                                  r"(?:: the tree's nodes and branches go too(?:, and the prompt is read from token 0)?)?")
+    # the host arena (the engine's own lines: at its start, and the figures every 32 captures)
+    ARENA_START = re.compile(r"the arena: (\d+) MiB reserved( on the card's NUMA node| on the engine's own node \(the card's was "
+                             r"refused\)|, the node not known), no transparent huge pages(?: \(--ckpt-tree-arena none: the heap\))?")
+    ARENA = re.compile(r"the arena: (\d+) MiB resident, (\d+) MiB in the tree's branches, (\d+) of (\d+) segments out of it; "
+                       r"the write-back: (\d+) branches, (\d+) MiB copied in ([\d.]+) s, (\d+) flushes waited (\d+) ms in all"
+                       r"(?:; the pool: (\d+) images?, (\d+) of (\d+) MiB on the card)?")
+    ARENA_OFF = re.compile(r"the arena: off(?:: the tree's segments come from the heap| \(--ckpt-tree-arena none\))")
     SKIP = re.compile(r"the capture at (\d+) is skipped: (.*)$")
     PRUNE = re.compile(r"the budget lets a tail go: from the leaf at (\d+) up to (\d+), (\d+) tokens of K/V, (\d+) nodes?, "
                        r"idle ([\d.]+) s, (\d+) MiB")
@@ -175,17 +227,28 @@ class TreeLog:
     def _ids(self, text):
         return [int(x) for x in text.split(",") if x]
 
+    def _newer_format(self, st):
+        if st["log_format"] > KNOWN_FORMAT and not self.said_newer:
+            self.said_newer = True
+            print("[strata] ckpt_tree_metrics: the engine writes ckpt tree log format %d and this reader knows %d: a line "
+                  "it does not know is counted, in conversation_cache.tree.unclaimed" % (st["log_format"], KNOWN_FORMAT),
+                  flush=True)
+
     def _line(self, line, now):
         st = self.state
         m = self.ON.search(line)
         if m:
+            st["on"], st["budget_mib"], st["images_mib"], st["ring_slots"] = True, int(m.group(1)), int(m.group(2)), int(m.group(3))
+            st["spec"], st["log_format"] = m.group(4), int(m.group(5))
+            st["tool_roles"], st["user_roles"] = self._ids(m.group(6)), self._ids(m.group(7))
+            self._newer_format(st)
+            return
+        m = self.ON_FMT4.search(line)
+        if m:
             st["on"], st["budget_mib"], st["log_format"] = True, int(m.group(1)), int(m.group(2))
             st["tool_roles"], st["user_roles"] = self._ids(m.group(3)), self._ids(m.group(4))
-            if st["log_format"] > KNOWN_FORMAT and not self.said_newer:
-                self.said_newer = True
-                print("[strata] ckpt_tree_metrics: the engine writes ckpt tree log format %d and this reader knows %d: a line "
-                      "it does not know is counted, in conversation_cache.tree.unclaimed" % (st["log_format"], KNOWN_FORMAT),
-                      flush=True)
+            st["images_mib"] = int(m.group(5)) if m.group(5) else None
+            self._newer_format(st)
             return
         m = self.HEAD.search(line)
         if not m:
@@ -213,16 +276,25 @@ class TreeLog:
                 st["tool_turns"] += 1
             return True
         m = self.MOUNTED_KV.search(text)
-        is_kv = m is not None
-        if not is_kv:
-            m = self.MOUNTED_STATE.search(text)
+        how = "host"
+        if not m:
+            m, how = self.MOUNTED_IMAGE.search(text), "image"
+        if not m:
+            m, how = self.MOUNTED_STATE.search(text), "state"
         if m:
             ms = float(m.group(2))
             st["mount_ms_last"], st["mount_ms_max"] = ms, max(st["mount_ms_max"], ms)
-            if is_kv:
+            if how == "host":
                 st["mounts_kv"] += 1
                 st["kv_tokens_moved"] += int(m.group(4)) - int(m.group(3))
+            elif how == "image":
+                st["mounts_image"] += 1
+                st["image_tokens"] += int(m.group(4)) - int(m.group(3))
             self._event("mounted", int(m.group(1)), now)
+            return True
+        m = self.IMAGE_NOT_COPIED.search(text)
+        if m:
+            st["pool"]["failed"] += 1
             return True
         m = self.CAPTURE.search(text)
         if m:
@@ -231,7 +303,17 @@ class TreeLog:
                 st["slot_captures"] += 1
             if m.group(3) == "no new K/V" and not m.group(4):
                 st["captures_noop"] += 1
+            c, ms = st["capture_ms"], float(m.group(5))   # the whole time, of every capture
+            st["capture_ms_last"] = ms
+            c["sum"], c["max"] = c["sum"] + ms, max(c["max"], ms)
+            if m.group(6):                    # and its steps (format 4): what the time was made of
+                c["sync"], c["state"], c["kv"] = c["sync"] + float(m.group(6)), c["state"] + float(m.group(7)), c["kv"] + float(m.group(8))
+                c["image"] = c["image"] + float(m.group(9) or 0.0)
+                if m.group(10):
+                    st["staged"] += 1
             self._event("captured", int(m.group(2)), now)
+            return True
+        if self.STAGED.search(text) or self.IMAGE_NOT_COPIED.search(text):
             return True
         m = self.SKIP.search(text)
         if m:
@@ -261,6 +343,62 @@ class TreeLog:
         m = self.LEAVES.search(text)
         if m:
             st["stopped_reads"] += 1
+            return True
+        m = self.IMAGE_MADE.search(text)
+        if m:
+            st["pool"]["made"] += 1
+            return True
+        m = self.IMAGE_GROWN.search(text)
+        if m:
+            st["pool"]["grown"] += 1
+            return True
+        if self.IMAGE_EVICTED.search(text):
+            st["pool"]["evicted"] += 1
+            return True
+        if self.IMAGE_GONE.search(text):
+            st["pool"]["gone"] += 1
+            return True
+        m = self.NO_IMAGE.search(text)
+        if m:
+            st["pool"]["refused"] += 1
+            st["pool"]["last_refused"] = m.group(1)
+            return True
+        m = self.DECLINED.search(text)
+        if m:   # the write-back would not take the branch: the capture copied it out as before (said why)
+            st["pool"]["declined"] += 1
+            st["pool"]["last_declined"] = m.group(2)
+            return True
+        m = self.IMAGE_FAILED.search(text)
+        if m:
+            st["pool"]["failed"] += 1
+            return True
+        m = self.NO_IMAGES.search(text)
+        if m:
+            st["pool"]["last_refused"] = m.group(1)
+            return True
+        m = self.WRITEBACK_FAILED.search(text)
+        if m:
+            st["writeback_failed"] += 1
+            if m.group(1):
+                st["pool"]["last_refused"] = "the write-back: " + m.group(1)
+            return True
+        m = self.ARENA_START.search(text)
+        if m:
+            st["arena"] = {"reserved_mib": int(m.group(1)), "where": m.group(2).strip(", ")}
+            return True
+        m = self.ARENA.search(text)
+        if m:
+            try:
+                st["arena"] = {"resident_mib": int(m.group(1)), "live_mib": int(m.group(2)), "segments": int(m.group(4)),
+                               "segment_hits": int(m.group(3)), "staged": int(m.group(5)), "mib": int(m.group(6)),
+                               "s": float(m.group(7)), "flushes": int(m.group(8)), "wait_ms": int(m.group(9))}
+                if m.group(10) is not None:   # (the pool's figures ride along when the engine has images)
+                    st["pool_live"] = {"images": int(m.group(10)), "mib": int(m.group(11)), "budget_mib": int(m.group(12))}
+            except ValueError:
+                pass
+            return True
+        if self.ARENA_OFF.search(text):
+            st["arena"] = {"off": True}
             return True
         return False
 
@@ -429,7 +567,7 @@ def _map(st, t):
 def _prometheus(tree) -> list:
     """The strata:ckpt_tree_* metrics: (name, kind, help, [(the labels or None, the value), ...]), one group a name - HELP
     and TYPE are written once."""
-    groups = [("strata:ckpt_tree_on", "gauge", "1 while the engine keeps its conversation cache as the checkpoint tree (--ckpt-tree-mib N)",
+    groups = [("strata:ckpt_tree_on", "gauge", "1 while the engine keeps its conversation cache as the checkpoint tree (--ckpt HOST:IMAGES:RING)",
                [(None, int(tree["on"]))])]
     if not tree["on"]:
         return groups
@@ -441,7 +579,22 @@ def _prometheus(tree) -> list:
         ("vertices", "gauge", "Vertices of the tree, each with the K/V of the branch below it", tree["vertices"]),
         ("nodes", "gauge", "Vertices that still hold their running state", tree["nodes"]),
         ("mounts_kv_total", "counter", "Mounts that moved K/V back from the tree", tree["mounts_kv"]),
-        ("kv_tokens_moved_total", "counter", "K/V moved back from the tree at mounts, in tokens", tree["kv_tokens_moved"]),
+        ("kv_tokens_moved_total", "counter", "K/V moved back from the host tree at mounts, in tokens", tree["kv_tokens_moved"]),
+        ("images_budget_bytes", "gauge", "The pool of images' budget in VRAM (--ckpt's IMAGES; 0: no images)",
+         (tree["images_mib"] or 0) * MIB),
+        ("ring_slots", "gauge", "The state ring's slots as the run has them (--ckpt's RING over the environment; 0: off)",
+         tree["ring_slots"] or 0),
+        ("mounts_image_total", "counter", "Mounts that took the K/V from an image of the pool, device to device", tree["mounts_image"]),
+        ("image_tokens_total", "counter", "K/V mounts took from images of the pool, in tokens", tree["image_tokens"]),
+        ("writeback_staged_total", "counter", "Captures whose branch the write-back took to the host tree in the background", tree["staged"]),
+        ("writeback_failed_total", "counter", "Write-backs that failed (the tree's nodes and branches went with them)", tree["writeback_failed"]),
+        ("capture_seconds_total", "counter", "The captures' whole time", tree["capture_ms"]["sum"] / 1e3),
+        ("capture_seconds_max", "gauge", "The longest capture", tree["capture_ms"]["max"] / 1e3),
+        ("arena_resident_bytes", "gauge", "The host arena's resident bytes (the tree's K/V segments come out of it; 0: the heap)",
+         ((tree["arena"] or {}).get("resident_mib") or 0) * MIB),
+        ("arena_live_bytes", "gauge", "The arena's bytes the tree's branches hold", ((tree["arena"] or {}).get("live_mib") or 0) * MIB),
+        ("pool_live_bytes", "gauge", "What the pool's images hold in VRAM now (the engine's figures, every 32 captures; 0 before the first)",
+         ((tree["pool_live"] or {}).get("mib") or 0) * MIB),
         ("captures_noop_total", "counter", "Captures at a position that already had its node", tree["captures_noop"]),
         ("slot_captures_total", "counter", "Generation ends taken from a batch slot's session", tree["slot_captures"]),
         ("captures_skipped_total", "counter", "Captures the budget or the RAM floor left no room for", tree["skipped"]),
@@ -450,7 +603,7 @@ def _prometheus(tree) -> list:
         ("nodes_cleared_total", "counter", "Plain ancestors cleared when a request arrived at a node", tree["cleared"]),
         ("tool_turns_total", "counter", "Requests that appended a tool result and kept no boundary at their mount", tree["tool_turns"]),
         ("mount_failures_total", "counter", "Nodes that could not be mounted (the prompt was read from token 0)", tree["mount_failures"]),
-        ("verify_differs_total", "counter", "Mounts whose read-back differed from the tree (STRATA_CKPT_TREE_VERIFY)", tree["differs"]),
+        ("verify_differs_total", "counter", "Mounts whose read-back differed from the tree (STRATA_CKPT_VERIFY)", tree["differs"]),
         ("unclaimed_lines_total", "counter", "ckpt tree lines no pattern of the reader knew", tree["unclaimed"]),
     ]
     groups += [("strata:ckpt_tree_" + n, kind, help_, [(None, v)]) for n, kind, help_, v in singles]
@@ -458,6 +611,14 @@ def _prometheus(tree) -> list:
                    [('kind="%s"' % k, v) for k, v in sorted(tree["mounts"].items())]))
     groups.append(("strata:ckpt_tree_captures_total", "counter", "Captures by point",
                    [('point="%s"' % k, v) for k, v in sorted(tree["captures"].items())]))
+    groups.append(("strata:ckpt_tree_images_total", "counter", "The pool's images, by what became of them",
+                   [('what="%s"' % k, v) for k, v in sorted(tree["pool"].items()) if k in ("made", "grown", "evicted", "gone", "refused", "failed", "declined")]))
+    groups.append(("strata:ckpt_tree_capture_step_seconds_total", "counter", "The captures' time by step",
+                   [('step="%s"' % k, tree["capture_ms"][k] / 1e3) for k in ("sync", "state", "kv", "image")]))
+    arena = tree["arena"] or {}
+    if arena.get("segments") is not None:
+        groups.append(("strata:ckpt_tree_arena_segments_total", "counter", "The tree's K/V segments asked of the host arena",
+                       [('of="%s"' % k, v) for k, v in (("it", arena["segment_hits"]), ("the heap", arena["segments"] - arena["segment_hits"]))]))
     return groups
 
 

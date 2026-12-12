@@ -6,7 +6,20 @@
 #include "strata/core/layer.hpp"
 #include "strata/core/session.hpp"
 
+#include <array>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <set>
 #include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include <cuda_runtime.h>
 
 namespace strata::core {
 
@@ -65,6 +78,14 @@ struct ConversationStateSizes {
 };
 /// Whole-model sizes: `gdn` covers every GDN layer, the indexer sizes are per QSA layer.
 bool conversation_state_sizes(const ModelGeometry& g, ConversationStateSizes& sizes, std::string& error);
+/// The state ring's slots (`STRATA_CKPT_VRAM_SLOTS`, at most 16) and the async saves (`STRATA_CKPT_ASYNC=1`) as this
+/// run has them: the environment is the default, and the engine's `--ckpt HOST:IMAGES:RING` overrides the pair once at
+/// startup (a RING above 0 turns the async saves on too - the ring is filled through them).  The ring without the
+/// async path never fills, so the slots only count when the async path is on.
+int conversation_vram_slots();
+void conversation_vram_slots_set(int slots);
+bool conversation_ckpt_async();
+void conversation_ckpt_async_set(bool on);
 /// The same for one session's layer carve (#216): `gdn` covers its `gdn_alloc` rows; the per-QSA-layer sizes
 /// apply to each owned state [qsa_ord0, qsa_ord0 + qsa_alloc).  Rejects an inconsistent carve.  Checkpoints,
 /// snapshots and their validation all use this: a session saves and restores only the state it owns.
@@ -276,5 +297,102 @@ ConversationRestore conversation_kv_path_restore(const std::vector<const Convers
 bool conversation_kv_path_verify(const std::vector<const ConversationKvRange*>& path, const SessionState& session,
                                  const ModelGeometry& g, const QsaState* draft, int64_t from, int64_t upto,
                                  int64_t& cells, int64_t& rows, std::string& error);
+
+// ---- ckpt-tree v2: the images and the write-back (the design document's §18.8 and §18.9) --------------------------------
+//
+// An IMAGE is the leading cells of one path of the tree in device memory, page for page where the session's pools have
+// them: for every layer (the session's QSA layers, then the draft layer's) each part's pages from cell 0 in a buffer
+// of its own, and the indexer's rows from row 0.  A capture copies its branch device to device into the image
+// (conversation_kv_mirror_put); the host's branch is written from the image on a background thread (ConversationKvWriter)
+// while the request goes on; and a request that comes back through the path copies the image into the session
+// (conversation_kv_mirror_get) instead of reading the host tree.  The bytes are the session's own either way, so the
+// host's branch comes out as conversation_kv_range_save would have written it.  Only a session whose K/V pools are all in
+// device memory (kv_mode 0) can be mirrored.
+// The layout of a session's pools for the images: read once, false (with `error`) for a session that cannot be mirrored.
+struct ConversationKvLayout {
+    int64_t page_size = 0, idx_block = 0, heads = 0;
+    std::vector<std::array<size_t, 5>> unit;   ///< [layer][part]: the bytes of one page (parts 0..3) or of one row (part 4); 0: no such part
+};
+bool conversation_kv_layout(const SessionState& session, const ModelGeometry& g, const QsaState* draft,
+                            ConversationKvLayout& layout, std::string& error);
+struct ConversationKvMirror {
+    std::vector<std::array<void*, 5>> buf;     ///< [layer][part]: device memory, or null
+    int64_t pages = 0, rows = 0;               ///< capacity: pages of parts 0..3, rows of part 4
+    size_t bytes = 0;                          ///< what is allocated
+};
+/// What an image with room for `cells` cells takes
+size_t conversation_kv_mirror_bytes(const ConversationKvLayout& layout, int64_t cells);
+/// An image with room for `cells` cells, when `keep_free_bytes` of VRAM stay free after every buffer of it; false (with
+/// `error`, nothing kept) when the card has not that much
+bool conversation_kv_mirror_alloc(const ConversationKvLayout& layout, int64_t cells, size_t keep_free_bytes,
+                                  ConversationKvMirror& mirror, std::string& error);
+/// Only once nothing stages a branch from it (ConversationKvWriter::flush)
+void conversation_kv_mirror_free(ConversationKvMirror& mirror);
+/// The cells [from, upto) of every layer between the session's pools and the image, whole pages and the indexer's
+/// completed rows (the caller synchronized the device before a put).  A get leaves in the session's last page zeros
+/// past `upto`, as a branch from the host tree would (the request writes them from `upto` on).  False: nothing more
+/// was queued after the failure; the caller synchronizes nothing and drops the image.
+bool conversation_kv_mirror_put(const SessionState& session, const ModelGeometry& g, const QsaState* draft,
+                                const ConversationKvLayout& layout, const ConversationKvMirror& mirror,
+                                int64_t from, int64_t upto, std::string& error);
+bool conversation_kv_mirror_get(const SessionState& session, const ModelGeometry& g, const QsaState* draft,
+                                const ConversationKvLayout& layout, const ConversationKvMirror& mirror,
+                                int64_t from, int64_t upto, std::string& error);
+
+/// The write-back: a capture's branch as a host range whose bytes a background thread copies out of the image
+/// (STRATA_CKPT_ASYNC's way: through two pinned 4 MiB pieces, a piece's DMA in flight while the one before is copied
+/// into its segment).  stage() sizes the range's buffers as conversation_kv_range_save does and hands the thread the
+/// spans; when it returns the range is the caller's and NOT whole - nothing may read it, free it or overwrite the
+/// image's cells it was taken from until flush() returned.  The thread takes no lock while it copies, and paces itself
+/// while the engine decodes (a piece, then a pause: a DMA beside the decode costs it a few percent).  One writer for a
+/// process's tree; destroyed only when no range it staged is alive.
+class ConversationKvWriter {
+public:
+    ConversationKvWriter() = default;
+    ~ConversationKvWriter() { stop(); }
+    ConversationKvWriter(const ConversationKvWriter&) = delete;
+    ConversationKvWriter& operator=(const ConversationKvWriter&) = delete;
+
+    /// The branch [from, upto) of the session, as the image holds it, into `range` (the caller synchronized the device
+    /// before: nothing of the request is in flight).  False (with `error`): nothing is staged and `range` is not
+    /// touched - the caller takes the branch with conversation_kv_range_save.
+    bool stage(ConversationKvRange& range, const SessionState& session, const ModelGeometry& g, const QsaState* draft,
+               const ConversationKvLayout& layout, const ConversationKvMirror& mirror, int64_t from, int64_t upto,
+               std::string& error);
+    /// Returns when every branch staged is written.  Nothing is read into: healthy() says whether they all arrived.
+    void flush();
+    /// False once a write failed (`why`): a branch the tree holds is not whole, and nothing more is staged
+    bool healthy(std::string& why) const;
+    /// Whether a branch is staged and not written yet
+    bool pending() const;
+
+    struct Figures {
+        uint64_t ranges = 0, bytes = 0;     ///< written
+        size_t staged = 0;                  ///< branches handed over
+        double copy_ms = 0.0;               ///< the thread's time on them
+        double wait_ms = 0.0;               ///< what flush() waited in all
+        size_t waits = 0;                   ///< flush() calls (the serve loop reads them between requests)
+    };
+    Figures figures() const;
+
+private:
+    struct Span { uint8_t* dst; const uint8_t* src; size_t n; };
+    struct Job { const ConversationKvRange* range; std::vector<Span> spans; size_t bytes = 0; };
+    bool start(std::string& error);
+    void stop();
+    void loop();
+
+    mutable std::mutex mu_;
+    std::condition_variable wake_, done_;
+    std::deque<Job> queue_;
+    std::set<const ConversationKvRange*> staged_;
+    std::thread th_;
+    bool quit_ = false;
+    cudaStream_t stream_ = nullptr;
+    uint8_t* piece_[2] = {nullptr, nullptr};
+    int dev_ = -1;
+    std::string error_;
+    Figures figures_;
+};
 
 } // namespace strata::core
