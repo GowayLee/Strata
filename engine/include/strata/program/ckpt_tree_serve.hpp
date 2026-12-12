@@ -133,6 +133,10 @@ inline bool ckpt_spec_parse(const std::string& text, int64_t& host_mib, int64_t&
             why = "the tree's RAM budget in MiB comes first";
             return false;
         }
+        if (field == 2 && !last) {
+            why = "at most three fields: HOST[:IMAGES[:RING]]";
+            return false;
+        }
         if (last) break;
         pos = colon + 1;
     }

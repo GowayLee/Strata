@@ -14935,6 +14935,11 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "strata serve: --ckpt's images do not go with --batch\n");
                 return 2;
             }
+            if (std::getenv("STRATA_CKPT_TREE_VERIFY") != nullptr) {
+                std::fprintf(stderr, "strata serve: STRATA_CKPT_TREE_VERIFY is not the read-back's switch any more: "
+                                     "STRATA_CKPT_VERIFY=1 is\n");
+                return 2;
+            }
             // the chain cannot store a checkpoint (checkpoint_at reads --prompt-cache), the park layer has no budget,
             // and nothing sizes either from the free RAM
             o.prompt_cache = 0;
@@ -14949,92 +14954,97 @@ int main(int argc, char** argv) {
         strata::core::ConversationKvLayout tree_layout;                                     // the main session's pools, for the images
         std::function<std::string()> tree_arena_line;   // the arena's and the write-back's figures (set once the arena is in)
         bool tree_writer_unwell_said = false;
-        strata::program::ckpt_serve::CkptServe ckpt_serve(tree_cfg);
+        // the layout is probed before the module takes the config: its copy of image_bytes must say 0 when the
+        // session cannot be mirrored (the startup line says what the run has, not what was asked)
+        const strata::core::QsaState* const tree_draft = use_mtp ? &mtp.kv_state() : nullptr;
         if (ckpt_tree_on && tree_cfg.image_bytes > 0) {
-            const strata::core::QsaState* const tree_draft = use_mtp ? &mtp.kv_state() : nullptr;
             std::string why;
             if (!strata::core::conversation_kv_layout(ss, g, tree_draft, tree_layout, why)) {
                 std::fprintf(stderr, "strata serve: ckpt tree: no images (%lld MiB asked): %s\n",
                              (long long) o.ckpt_tree_images_mib, why.c_str());
-                tree_cfg.image_bytes = 0;   // (the module's lines then go without the pool's)
-            } else {
-                // what an image leaves the card: the room the engine's own work takes (upstream's rule for a checkpoint's
-                // VRAM slot: 1.5 GiB stay free), and the state ring's own when STRATA_CKPT_VRAM_SLOTS asks for one (the
-                // ring's slots are taken lazily, under that same rule: the pool must not be what starves them)
-                size_t keep_free = (size_t) 1536 << 20, ring_bytes = 0;
-                const int ring = strata::core::conversation_ckpt_async() ? strata::core::conversation_vram_slots() : 0;
-                if (ring > 0) ring_bytes = (size_t) (ring + 1) * (size_t) conv_state_sizes(g, ss).gdn;
-                //   ^ the state ring's slots and its staging buffer.  They are taken lazily too, under upstream's rule (1.5 GiB
-                //   stay free): what the ring has not taken yet is kept free beside that - counted at every image, so a path's
-                //   image of 356K cells still fits once the ring is in (the ring's bytes are not held out twice)
-                size_t free_at_start = 0, total_vram = 0;
-                (void) cudaMemGetInfo(&free_at_start, &total_vram);   // (after the load, before any slot or image)
-                strata::program::ckpt_serve::Pool pool;
-                pool.bytes = [&tree_layout](int64_t cells) { return strata::core::conversation_kv_mirror_bytes(tree_layout, cells); };
-                pool.alloc = [&tree_layout, &tree_mirrors, keep_free, ring_bytes, free_at_start](int64_t cells, std::string& why) -> void* {
-                    size_t keep = keep_free;
-                    if (ring_bytes > 0) {   // what went of the card's free memory since the start, the pool's own images aside, is the ring's
-                        size_t fr = 0, tot = 0, held = 0;
-                        for (const std::unique_ptr<strata::core::ConversationKvMirror>& i : tree_mirrors) held += i->bytes;
-                        const size_t gone = cudaMemGetInfo(&fr, &tot) == cudaSuccess && free_at_start > fr + held ? free_at_start - fr - held : 0;
-                        keep += ring_bytes > gone ? ring_bytes - gone : 0;
-                    }
-                    std::unique_ptr<strata::core::ConversationKvMirror> m(new strata::core::ConversationKvMirror());
-                    if (!strata::core::conversation_kv_mirror_alloc(tree_layout, cells, keep, *m, why)) return nullptr;
-                    tree_mirrors.push_back(std::move(m));
-                    return tree_mirrors.back().get();
-                };
-                pool.free = [&tree_mirrors](void* image) {
-                    for (size_t i = 0; i < tree_mirrors.size(); ++i)
-                        if (tree_mirrors[i].get() == image) {
-                            strata::core::conversation_kv_mirror_free(*tree_mirrors[i]);
-                            tree_mirrors.erase(tree_mirrors.begin() + (std::ptrdiff_t) i);
-                            return;
-                        }
-                };
-                // The main session and its draft layer, as the layout was taken from (said when it is another's: nothing is
-                // refused without a word).  By value: these closures outlive the block they are made in (the pool is the
-                // module's for the serve loop), so nothing they hold may be a reference into it - the session's address, the
-                // draft's and the layout are copied in, and `same` is a value of each closure's own
-                const strata::core::SessionState* const tree_session = &ss;
-                const strata::core::ConversationKvLayout layout = tree_layout;
-                const auto same = [tree_session, tree_draft](strata::core::SessionState& s, const strata::core::QsaState* d,
-                                                             std::string& why) {
-                    if (&s == tree_session && d == tree_draft) return true;
-                    why = "conversation snapshot: an image holds the main session's K/V only";
-                    return false;
-                };
-                pool.put = [same, layout, tree_draft, &g](void* image, strata::core::SessionState& s, const strata::core::QsaState* d,
-                                                         int64_t from, int64_t upto, std::string& why) {
-                    return same(s, d, why) && strata::core::conversation_kv_mirror_put(
-                        s, g, d, layout, *static_cast<const strata::core::ConversationKvMirror*>(image), from, upto, why);
-                };
-                pool.get = [same, layout, tree_draft, &g](void* image, strata::core::SessionState& s, const strata::core::QsaState* d,
-                                                         int64_t from, int64_t upto, std::string& why) {
-                    return same(s, d, why) && strata::core::conversation_kv_mirror_get(
-                        s, g, d, layout, *static_cast<const strata::core::ConversationKvMirror*>(image), from, upto, why);
-                };
-                pool.stage = [same, layout, tree_draft, &g, &tree_writer](strata::core::ConversationKvRange& kv, void* image,
-                                                                         strata::core::SessionState& s, const strata::core::QsaState* d,
-                                                                         int64_t from, int64_t upto, std::string& why) {
-                    return same(s, d, why) && tree_writer.stage(
-                        kv, s, g, d, layout, *static_cast<const strata::core::ConversationKvMirror*>(image), from, upto, why);
-                };
-                pool.flush = [&tree_writer, &tree_writer_unwell_said] {
-                    tree_writer.flush();
-                    std::string why;
-                    if (tree_writer.healthy(why)) return true;
-                    if (!tree_writer_unwell_said) {
-                        tree_writer_unwell_said = true;
-                        std::fprintf(stderr, "strata serve: ckpt tree: %s\n", why.c_str());
-                    }
-                    return false;
-                };
-                pool.arena = [&tree_arena_line] {
-                    return tree_arena_line ? tree_arena_line() : std::string("off: the tree's segments come from the heap");
-                };
-                ckpt_serve.set_pool(std::move(pool));
+                tree_cfg.image_bytes = 0;
             }
+        }
+        strata::program::ckpt_serve::CkptServe ckpt_serve(tree_cfg);
+        if (ckpt_tree_on && tree_cfg.image_bytes > 0) {   // (the probe above passed: the pool is wired)
+            // what an image leaves the card: the room the engine's own work takes (upstream's rule for a checkpoint's
+            // VRAM slot: 1.5 GiB stay free), and the state ring's own when STRATA_CKPT_VRAM_SLOTS asks for one (the
+            // ring's slots are taken lazily, under that same rule: the pool must not be what starves them)
+            size_t keep_free = (size_t) 1536 << 20, ring_bytes = 0;
+            const int ring = strata::core::conversation_ckpt_async() ? strata::core::conversation_vram_slots() : 0;
+            if (ring > 0) ring_bytes = (size_t) (ring + 1) * (size_t) conv_state_sizes(g, ss).gdn;
+            //   ^ the state ring's slots and its staging buffer.  They are taken lazily too, under upstream's rule (1.5 GiB
+            //   stay free): what the ring has not taken yet is kept free beside that - counted at every image, so a path's
+            //   image of 356K cells still fits once the ring is in (the ring's bytes are not held out twice)
+            size_t free_at_start = 0, total_vram = 0;
+            (void) cudaMemGetInfo(&free_at_start, &total_vram);   // (after the load, before any slot or image)
+            strata::program::ckpt_serve::Pool pool;
+            pool.bytes = [&tree_layout](int64_t cells) { return strata::core::conversation_kv_mirror_bytes(tree_layout, cells); };
+            pool.alloc = [&tree_layout, &tree_mirrors, keep_free, ring_bytes, free_at_start](int64_t cells, std::string& why) -> void* {
+                size_t keep = keep_free;
+                if (ring_bytes > 0) {   // what went of the card's free memory since the start, the pool's own images aside, is
+                                        // the ring's; a --kv-grow's bytes land here too, and then the ring's lazy slots may
+                                        // not fit (their own rule refuses them)
+                    size_t fr = 0, tot = 0, held = 0;
+                    for (const std::unique_ptr<strata::core::ConversationKvMirror>& i : tree_mirrors) held += i->bytes;
+                    const size_t gone = cudaMemGetInfo(&fr, &tot) == cudaSuccess && free_at_start > fr + held ? free_at_start - fr - held : 0;
+                    keep += ring_bytes > gone ? ring_bytes - gone : 0;
+                }
+                std::unique_ptr<strata::core::ConversationKvMirror> m(new strata::core::ConversationKvMirror());
+                if (!strata::core::conversation_kv_mirror_alloc(tree_layout, cells, keep, *m, why)) return nullptr;
+                tree_mirrors.push_back(std::move(m));
+                return tree_mirrors.back().get();
+            };
+            pool.free = [&tree_mirrors](void* image) {
+                for (size_t i = 0; i < tree_mirrors.size(); ++i)
+                    if (tree_mirrors[i].get() == image) {
+                        strata::core::conversation_kv_mirror_free(*tree_mirrors[i]);
+                        tree_mirrors.erase(tree_mirrors.begin() + (std::ptrdiff_t) i);
+                        return;
+                    }
+            };
+            // The main session and its draft layer, as the layout was taken from (said when it is another's: nothing is
+            // refused without a word).  By value: these closures outlive the block they are made in (the pool is the
+            // module's for the serve loop), so nothing they hold may be a reference into it - the session's address, the
+            // draft's and the layout are copied in, and `same` is a value of each closure's own
+            const strata::core::SessionState* const tree_session = &ss;
+            const strata::core::ConversationKvLayout layout = tree_layout;
+            const auto same = [tree_session, tree_draft](strata::core::SessionState& s, const strata::core::QsaState* d,
+                                                         std::string& why) {
+                if (&s == tree_session && d == tree_draft) return true;
+                why = "conversation snapshot: an image holds the main session's K/V only";
+                return false;
+            };
+            pool.put = [same, layout, tree_draft, &g](void* image, strata::core::SessionState& s, const strata::core::QsaState* d,
+                                                     int64_t from, int64_t upto, std::string& why) {
+                return same(s, d, why) && strata::core::conversation_kv_mirror_put(
+                    s, g, d, layout, *static_cast<const strata::core::ConversationKvMirror*>(image), from, upto, why);
+            };
+            pool.get = [same, layout, tree_draft, &g](void* image, strata::core::SessionState& s, const strata::core::QsaState* d,
+                                                     int64_t from, int64_t upto, std::string& why) {
+                return same(s, d, why) && strata::core::conversation_kv_mirror_get(
+                    s, g, d, layout, *static_cast<const strata::core::ConversationKvMirror*>(image), from, upto, why);
+            };
+            pool.stage = [same, layout, tree_draft, &g, &tree_writer](strata::core::ConversationKvRange& kv, void* image,
+                                                                     strata::core::SessionState& s, const strata::core::QsaState* d,
+                                                                     int64_t from, int64_t upto, std::string& why) {
+                return same(s, d, why) && tree_writer.stage(
+                    kv, s, g, d, layout, *static_cast<const strata::core::ConversationKvMirror*>(image), from, upto, why);
+            };
+            pool.flush = [&tree_writer, &tree_writer_unwell_said] {
+                tree_writer.flush();
+                std::string why;
+                if (tree_writer.healthy(why)) return true;
+                if (!tree_writer_unwell_said) {
+                    tree_writer_unwell_said = true;
+                    std::fprintf(stderr, "strata serve: ckpt tree: %s\n", why.c_str());
+                }
+                return false;
+            };
+            pool.arena = [&tree_arena_line] {
+                return tree_arena_line ? tree_arena_line() : std::string("off: the tree's segments come from the heap");
+            };
+            ckpt_serve.set_pool(std::move(pool));
         }
         std::vector<int32_t> tree_ids;   // the request's prompt as the tree keeps tokens (the request's own are int64)
         strata::core::ConversationCache conversations(

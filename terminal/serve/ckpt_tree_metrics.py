@@ -131,7 +131,6 @@ class TreeLog:
                          r"\((K/V of the branch|no new K/V)(, the state)?(?: \(it was there\))?\) in ([\d.]+) ms"
                          r"(?:: sync ([\d.]+), state ([\d.]+), K/V ([\d.]+)(?:, image ([\d.]+))?"
                          r"(; the branch's K/V is written back in the background)?)?")
-    STAGED = re.compile(r"the branch's K/V is written back in the background")
     # the pool of images: one made for a path, grown, let go by the budget, gone with its path; none for want of room
     IMAGE_MADE = re.compile(r"an image of the pool is made for the path up to (\d+) \((\d+) MiB of room\)")
     IMAGE_GROWN = re.compile(r"the image of the path up to (\d+) is grown \((\d+) MiB of room\)")
@@ -312,8 +311,6 @@ class TreeLog:
                 if m.group(10):
                     st["staged"] += 1
             self._event("captured", int(m.group(2)), now)
-            return True
-        if self.STAGED.search(text) or self.IMAGE_NOT_COPIED.search(text):
             return True
         m = self.SKIP.search(text)
         if m:

@@ -1376,8 +1376,10 @@ void the_flags() {
               !ckpt_spec_parse("-1", host, images, ring, why) &&
               !ckpt_spec_parse(":4480", host, images, ring, why) &&
               !ckpt_spec_parse("", host, images, ring, why) &&
-              !ckpt_spec_parse("99999999999999999", host, images, ring, why),
-          "flags: the spec refuses a tree off with extras, a wide ring, junk and overflow");
+              !ckpt_spec_parse("99999999999999999", host, images, ring, why) &&
+              !ckpt_spec_parse("16384:4480:6:9", host, images, ring, why) && why.find("three") != std::string::npos &&
+              !ckpt_spec_parse("16384:4480:6:", host, images, ring, why),
+          "flags: the spec refuses a tree off with extras, a wide ring, junk, overflow and a fourth field");
     const std::vector<int64_t> p1 = wide(first_prompt(100));
     check(root_position(p1, kTurn, {8678, 33259}, 20) == 30 && root_position(p1, kTurn, {8678, 33259}, 2048) == -1 &&
               root_position(p1, -1, {8678}, 20) == -1 && root_position(p1, kTurn, {8678, 846}, 20) == 46,
