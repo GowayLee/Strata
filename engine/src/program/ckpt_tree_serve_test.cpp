@@ -61,7 +61,7 @@ Seq with_reply(const Seq& p, size_t gen, int32_t base) { return cat(p, run((int6
 // A line with its timings taken out, or as a tree dump: the rest is compared for what it says
 std::string skeleton(std::string s) {
     static const std::regex number("[0-9]+\\.[0-9]+");
-    if (s.rfind("strata serve: ckpt tree: structure v1 now ", 0) == 0) return "strata serve: ckpt tree: structure\n";
+    if (s.rfind("strata serve: ckpt tree: structure v2 now ", 0) == 0) return "strata serve: ckpt tree: structure\n";
     return std::regex_replace(s, number, "#");
 }
 
@@ -100,6 +100,9 @@ struct FakePool {
     std::vector<std::unique_ptr<Img>> live;
     int next_id = 1;
     bool card_room = true;   // alloc: the card keeps what the engine's own work needs
+    std::optional<int64_t> card_room_bytes;   // what the card can still give an image, kept by the fake (an alloc takes of it, a free
+                                              // gives back; negative: below the floor); nullopt: not said, and alloc goes by `card_room` alone
+    int alloc_tries = 0;            // the asks, refused or not
     bool put_ok = true, get_ok = true, stage_ok = true, unwell = false;
     int allocs = 0, frees = 0, puts = 0, gets = 0, stages = 0, flushes = 0, arenas = 0;
     int64_t put_from = -1, put_upto = -1, get_from = -1, get_upto = -1;
@@ -216,17 +219,23 @@ struct Rig {
         Pool p;
         p.bytes = [this](int64_t cells) { return (size_t) cells * FakePool::kCellBytes; };
         p.alloc = [this](int64_t cells, std::string& why) -> void* {
-            if (!pool.card_room) {
-                why = "the card has not " + std::to_string(((size_t) cells * FakePool::kCellBytes) >> 20) + " MiB more to give";
+            ++pool.alloc_tries;
+            const size_t bytes = (size_t) cells * FakePool::kCellBytes;
+            if (!pool.card_room || (pool.card_room_bytes && (*pool.card_room_bytes < 0 || bytes > (size_t) *pool.card_room_bytes))) {
+                why = "the card has not " + std::to_string(bytes >> 20) + " MiB more to give";
                 return nullptr;
             }
             ++pool.allocs;
-            pool.live.push_back(std::make_unique<FakePool::Img>(FakePool::Img{pool.next_id++, cells, (size_t) cells * FakePool::kCellBytes}));
+            if (pool.card_room_bytes) *pool.card_room_bytes -= (int64_t) bytes;
+            pool.live.push_back(std::make_unique<FakePool::Img>(FakePool::Img{pool.next_id++, cells, bytes}));
             return pool.live.back().get();
         };
+        p.room = [this]() -> std::optional<int64_t> { return pool.card_room_bytes; };
         p.free = [this](void* image) {
             ++pool.frees;
             const int id = static_cast<FakePool::Img*>(image)->id;
+            const int64_t bytes = (int64_t) static_cast<FakePool::Img*>(image)->bytes;
+            if (pool.card_room_bytes) *pool.card_room_bytes += bytes;
             for (const auto& h : pool.held_cells)
                 if (h.first == id) { ++pool.violations; break; }
             for (size_t i = 0; i < pool.live.size(); ++i)
@@ -947,9 +956,10 @@ void the_pool() {
               "pool: the lines");
     }
     {
-        // the pool has room for one image: chat B's request lets chat A's go (the least recently used); A's next turn
-        // then mounts from the host tree (no image holds its path), and an image is made for the path, filled with what
-        // the session holds - B's goes for it
+        // the pool has room for one image, and chat A's is in it.  Chat B's image would be of A's size: the pool's rule
+        // (§22) lets no image go for one of its own size, so B's path has none (a line says why) and B's captures take
+        // the host tree as they are; A's image stays, and A's next turn is a hit out of it.  Under the old rule (the
+        // least recently used goes) the two chats would have traded the pool back and forth here, and neither found
         Rig r(1ll << 30, false, kAnImage, 8);
         r.set_main();
         read_from_zero(r, p1);
@@ -960,37 +970,35 @@ void the_pool() {
         const size_t l1 = r.written.size();
         r.serve.arrive(q, {}, true, run(0, 60, 7), {}, true, true, 0);
         CkptVertex* const root_q = r.serve.capture(r.host, r.serve.main(), CkptPoint::Root, 30, q, {});
-        check(root_q != nullptr && r.pool.allocs == 2 && r.pool.frees == 1 && r.pool.have() == (size_t) kAnImage && r.pool.puts == 4 &&
+        check(root_q != nullptr && r.pool.allocs == 1 && r.pool.frees == 0 && r.pool.have() == (size_t) kAnImage && r.pool.puts == 3 &&
                   r.lines_are(l1, {kTree + "a request of 50 tokens mounts nothing: read from token 0 (reused 0; the cells agree to 0); 0 nodes cleared; "
                                             "tree: 3 vertices, 3 nodes, 0 MiB\n",
                                     kStructure,
-                                    kTree + "the pool lets an image go: the path up to 70 (1 MiB), the least recently used\n",
-                                    kTree + "an image of the pool is made for the path up to 0 (1 MiB of room)\n",
-                                    capture_line_p("the root at 30 (K/V of the branch, the state)", "4 vertices, 4 nodes, 0 MiB", true),
+                                    kTree + "no image with room for 16384 cells (1 MiB): the pool keeps its larger images: 0 MiB of smaller ones "
+                                            "would not make room\n",
+                                    capture_line_p("the root at 30 (K/V of the branch, the state)", "4 vertices, 4 nodes, 0 MiB", false),
                                     kStructure}),
-              "pool: no room for chat B's image: A's goes (the least recently used) and B's path's is made");
+              "pool: no room for chat B's image of A's size: nothing goes, B's captures take the host tree");
         r.serve.capture(r.host, r.serve.main(), CkptPoint::PromptEnd, 46, q, {});
         r.serve.capture(r.host, r.serve.main(), CkptPoint::GenerationEnd, 60, live_q, {});
         r.serve.resident(60);
         const size_t l = r.written.size();
         const Arrival a = r.serve.arrive(p2, {}, true, run(0, 60, 9), {}, true, true, 0);
         std::string err;
-        check(r.serve.mount(r.host, a, err) == Mount::mounted && a.node == g_a && r.host.moved_from == 0 && r.host.moved_upto == 70 &&
-                  r.pool.gets == 0,
-              "pool: A's next turn: no image of A's path, the K/V is read from the host tree");
+        check(r.serve.mount(r.host, a, err) == Mount::mounted && a.node == g_a && r.host.moved_from == -1 && r.pool.gets == 1 &&
+                  r.pool.get_from == 0 && r.pool.get_upto == 70,
+              "pool: A's next turn mounts from A's image, which B's arrival did not take");
         check(r.lines_are(l,
                           {"strata serve: ckpt tree: a request of 80 tokens mounts a node (reused 70; the cells agree to 0); 1 node cleared; "
                            "a tool-result turn, no boundary is kept here; tree: 6 vertices, 5 nodes, 0 MiB\n",
                            kStructure,
-                           kTree + "mounted the node at 70 in # ms: the K/V of [0, 70) (the cells agreed to 0) from 3 branches of the host tree "
-                                   "where the cells did not hold it, the state with it\n",
-                           kTree + "the pool lets an image go: the path up to 60 (1 MiB), the least recently used\n",
-                           kTree + "an image of the pool is made for the path up to 70 (1 MiB of room)\n"}),
+                           kTree + "mounted the node at 70 in # ms: the K/V of [0, 70) (the cells agreed to 0) from an image of the pool, the "
+                                   "state with it\n"}),
               "pool: the lines");
         const CkptServe::PoolFigures f = r.serve.pool_figures();
-        check(r.pool.allocs == 3 && r.pool.frees == 2 && r.pool.puts == 7 && r.pool.put_from == 0 && r.pool.put_upto == 70 &&
-                  r.pool.have() == (size_t) kAnImage && f.evicted == 2 && f.made == 3 && f.hits == 0 && f.images == 1,
-              "pool: the new image holds what the session holds of the path; two were let go");
+        check(r.pool.allocs == 1 && r.pool.frees == 0 && r.pool.puts == 3 && r.pool.have() == (size_t) kAnImage &&
+                  f.evicted == 0 && f.made == 1 && f.hits == 1 && f.images == 1 && f.staged == 3,
+              "pool: the figures: one image made, none let go, one hit; B's three branches were the host's");
     }
     {
         // chat B's prompt end is pruned while B's image is in the pool.  The image is nobody's now: a vertex's address
@@ -1339,6 +1347,311 @@ void the_pool() {
     }
 }
 
+// ---- the pool's admission (the design document's §22): a new image takes the place of strictly smaller ones only,
+// and when those together would not make room none goes - the path takes the host tree.  The fake's image is 64 bytes
+// a cell and its room ceil(cells / 8192) * 8192 + 8192 (image_room): a path under 8,192 cells has 16,384 of room
+// (1 MiB), one under 16,384 has 24,576 (1.5 MiB), one under 24,576 has 32,768 (2 MiB), one under 32,768 has 40,960
+// (2.5 MiB).  The lines say a room in whole MiB, rounded down (a 1.5 MiB image is \"1 MiB\" to them).  Two paths of
+// the production's shape stand in for its two sessions: a long one (A, 2 MiB) and a short one (B, 1.5 MiB); a 3 MiB
+// pool holds either alone and not the pair, as 4480 MiB holds neither 3422 + 1665.
+namespace {
+constexpr int64_t kSmall = 6050, kShort = 12050, kLong = 20050, kHuge = 30050;   // 1, 1.5, 2 and 2.5 MiB of room
+constexpr size_t kMiB = 1ull << 20;
+/// A chat of `cells` tokens read from token 0, its generation end captured: the capture makes the path's image (with
+/// room for the path) and its branch goes into it.  Another chat before it is what makes the session another's
+CkptVertex* a_chat(Rig& r, int32_t base, int64_t cells) {
+    Seq live = first_prompt(base);
+    while ((int64_t) live.size() < cells) live = cat(live, run((int64_t) live.size(), 2000, base + 500));
+    (void) r.serve.arrive(live, {}, false, {}, {}, true, true, 0);
+    CkptVertex* const g = r.serve.capture(r.host, r.serve.main(), CkptPoint::GenerationEnd, (int64_t) live.size(), live, {});
+    r.serve.resident((int64_t) live.size());
+    return g;
+}
+/// The chat's next turn (a user message after its reply), mounted: whether the K/V came out of an image
+bool mounts_from_image(Rig& r, CkptVertex* g, int32_t base, int64_t cells) {
+    Seq live = first_prompt(base);
+    while ((int64_t) live.size() < cells) live = cat(live, run((int64_t) live.size(), 2000, base + 500));
+    const size_t gets = (size_t) r.pool.gets;
+    r.serve.resident(60);   // (another chat filled the session)
+    const Arrival a = r.serve.arrive(cat(live, user_msg(), header()), {}, true, run(0, 60, 7), {}, true, true, 0);
+    std::string err;
+    return a.node == g && r.serve.mount(r.host, a, err) == Mount::mounted && err.empty() && r.pool.gets == gets + 1;
+}
+const std::string kKeptLarger(const std::string& cells, const std::string& mib, const std::string& smaller) {
+    return kTree + "no image with room for " + cells + " cells (" + mib + " MiB): the pool keeps its larger images: " + smaller +
+           " MiB of smaller ones would not make room\n";
+}
+std::string mib(size_t bytes) { return std::to_string(bytes >> 20); }
+/// A path's image (2 MiB of room, its tip at 20050) is the pool's with another path's (1.5 MiB); `live` is the path
+/// grown past the image's room (33050 tokens), not captured yet
+CkptVertex* a_path_past_its_image(Rig& r, Seq& live) {
+    (void) a_chat(r, 900, kShort);
+    CkptVertex* const g_a = a_chat(r, 100, kLong);
+    check(g_a != nullptr && r.pool.allocs == 2 && r.pool.frees == 0 && r.pool.live.size() == 2 && r.pool.have() == 7 * kMiB / 2,
+          "covered: the other path's image (1.5 MiB) and the path's (2 MiB) are the pool's");
+    live = first_prompt(100);
+    while ((int64_t) live.size() < kLong) live = cat(live, run((int64_t) live.size(), 2000, 600));
+    live = cat(live, run(kLong, 13000, 800));
+    return g_a;
+}
+/// ... and the growth was refused by the card: the capture took the host tree, and the image stayed as it was
+CkptVertex* outgrown(Rig& r, Seq& live) {
+    CkptVertex* const g_a = a_path_past_its_image(r, live);
+    r.pool.card_room = false;
+    CkptVertex* const v = r.serve.capture(r.host, r.serve.main(), CkptPoint::GenerationEnd, (int64_t) live.size(), live, {});
+    r.pool.card_room = true;
+    check(v != nullptr && (int64_t) live.size() == 33050 && v->parent == g_a && r.pool.allocs == 2 && r.pool.frees == 0 &&
+              r.pool.live.size() == 2 && r.serve.pool_figures().grown == 0 &&
+              r.says(kTree + "no image with room for 49152 cells (3 MiB): the card has not 3 MiB more to give\n"),
+          "covered: the card has no room for the growth: the capture takes the host tree, the image stays as it was");
+    return v;
+}
+/// A path's image held the same cells as the one made for the path after it, up to less: it is nobody's now
+void the_pool_covered() {
+    // A path's image (2 MiB of room, its tip at 20050) is the pool's with another path's (1.5 MiB), in a 5 MiB pool.
+    // The path outgrew its image and the card had no room for the bigger one: that capture took the host tree and the
+    // image stayed as it was - its tip is above the capture's vertex now.  Whatever image is made for the path next is
+    // made for a parent the old tip is above: the old image held the same path's cells, up to less, and goes for the
+    // new one before the pool is asked for room (the other path's image is the smaller one: asked first, it would go)
+    const std::string a_goes = kTree + "the pool lets an image go: the path up to " + std::to_string(kLong) +
+                               " (2 MiB): the image made for the path up to 33050 holds all of it\n";
+    const std::string b_made = kTree + "an image of the pool is made for the path up to 33050 (3 MiB of room)\n";
+    {
+        // the path's next capture is below the vertex the old tip is above: a new image is made for it
+        Rig r(1ll << 30, false, 5 * kMiB, 8);
+        r.set_main();
+        Seq live;
+        (void) outgrown(r, live);
+        live = cat(live, run((int64_t) live.size(), 1000, 801));
+        CkptVertex* const v2 = r.serve.capture(r.host, r.serve.main(), CkptPoint::GenerationEnd, (int64_t) live.size(), live, {});
+        check(v2 != nullptr && r.pool.allocs == 3 && r.pool.frees == 1 && r.pool.live.size() == 2 && r.pool.live[0]->cells == 24576 &&
+                  r.pool.live[1]->cells == 49152 && r.pool.have() == 9 * kMiB / 2 && r.says(a_goes) && r.says(b_made) &&
+                  r.serve.pool_figures().evicted == 0 && r.serve.pool_figures().covered == 1,
+              "covered: the image made for a capture takes the old one's place; the other path's, the smaller, stays");
+    }
+    {
+        // ... and where the pool has room to spare, nothing is asked to give room: the old image goes all the same,
+        // once the new one is made
+        Rig r(1ll << 30, false, 8 * kMiB, 8);
+        r.set_main();
+        Seq live;
+        (void) outgrown(r, live);
+        live = cat(live, run((int64_t) live.size(), 1000, 801));
+        CkptVertex* const v2 = r.serve.capture(r.host, r.serve.main(), CkptPoint::GenerationEnd, (int64_t) live.size(), live, {});
+        check(v2 != nullptr && r.pool.allocs == 3 && r.pool.frees == 1 && r.pool.live.size() == 2 && r.pool.live[0]->cells == 24576 &&
+                  r.pool.live[1]->cells == 49152 && r.pool.have() == 9 * kMiB / 2 && r.says(a_goes) && r.says(b_made) &&
+                  r.serve.pool_figures().evicted == 0 && r.serve.pool_figures().covered == 1,
+              "covered: with room to spare the old image goes once the new one is made");
+    }
+    {
+        // a request mounts the vertex below the old tip (another chat holds the session): no image holds the vertex's
+        // path, the K/V comes up from the host tree, and the image made at the mount is the path's
+        Rig r(1ll << 30, false, 5 * kMiB, 8);
+        r.set_main();
+        Seq live;
+        CkptVertex* const v = outgrown(r, live);
+        r.serve.resident(60);   // (another chat filled the session)
+        const Arrival a = r.serve.arrive(cat(live, user_msg(), header()), {}, true, run(0, 60, 7), {}, true, true, 0);
+        std::string err;
+        check(a.node == v && !a.from_live && a.resume == 33050 && r.serve.mount(r.host, a, err) == Mount::mounted && err.empty() &&
+                  r.pool.gets == 0 && r.pool.allocs == 3 && r.pool.frees == 1 && r.pool.live.size() == 2 &&
+                  r.pool.live[0]->cells == 24576 && r.pool.live[1]->cells == 49152 && r.pool.have() == 9 * kMiB / 2 &&
+                  r.says(a_goes) && r.says(b_made) && r.serve.pool_figures().evicted == 0 && r.serve.pool_figures().covered == 1,
+              "covered: the image made at a mount takes the old one's place; the other path's, the smaller, stays");
+    }
+}
+}  // namespace
+
+void the_pool_admission() {
+    {
+        // A (2 MiB) is in a 3 MiB pool; B (1.5 MiB) arrives.  B is smaller: it may not take A's place, and the pool has
+        // no smaller image to let go - B goes without an image (said in a line), A stays, nothing is let go.  A's next
+        // turn is a hit out of its image
+        Rig r(1ll << 30, false, 3 * kMiB, 8);
+        r.set_main();
+        CkptVertex* const g_a = a_chat(r, 100, kLong);
+        check(g_a != nullptr && r.pool.allocs == 1 && r.pool.have() == 2 * kMiB, "admission: A's image is made (2 MiB of a 3 MiB pool)");
+        const size_t l1 = r.written.size();
+        CkptVertex* const g_b = a_chat(r, 900, kShort);
+        check(g_b != nullptr && r.pool.allocs == 1 && r.pool.frees == 0 && r.pool.live.size() == 1 && r.pool.puts == 1 &&
+                  r.serve.pool_figures().evicted == 0 && r.serve.pool_figures().made == 1 && r.since(l1).size() == 5 &&
+                  r.since(l1)[2] == kKeptLarger("24576", "1", "0") &&
+                  r.since(l1)[3] == capture_line_p("the generation end at " + std::to_string(kShort) + " (K/V of the branch, the state)",
+                                                   "2 vertices, 2 nodes, 0 MiB", false),
+              "admission: a smaller image does not take a larger one's place: B goes without, A stays, nothing is let go");
+        check(mounts_from_image(r, g_a, 100, kLong) && r.pool.allocs == 1 && r.pool.frees == 0 && r.serve.pool_figures().hits == 1,
+              "admission: A's next turn mounts from A's image (B's arrival cost A nothing)");
+        const CkptServe::PoolFigures f = r.serve.pool_figures();
+        check(f.images == 1 && f.image_bytes == 2 * kMiB && f.made == 1 && f.evicted == 0 && f.hits == 1 && f.grown == 0,
+              "admission: the figures: one image made, none let go, one hit");
+    }
+    {
+        // B (1.5 MiB) is in the pool; A (2 MiB) arrives.  A is larger: B goes for it, the one line saying so.  From
+        // then on B is the smaller one: its return makes nothing, A stays, and A's turn after it is still a hit
+        Rig r(1ll << 30, false, 3 * kMiB, 8);
+        r.set_main();
+        (void) a_chat(r, 900, kShort);
+        check(r.pool.allocs == 1 && r.pool.have() == 3 * kMiB / 2, "admission: B's image is made (1.5 MiB)");
+        const size_t l1 = r.written.size();
+        CkptVertex* const g_a = a_chat(r, 100, kLong);
+        const std::string b_goes = kTree + "the pool lets an image go: the path up to " + std::to_string(kShort) + " (" +
+                                   mib(3 * kMiB / 2) + " MiB), for a larger one\n";
+        check(g_a != nullptr && r.pool.allocs == 2 && r.pool.frees == 1 && r.pool.live.size() == 1 && r.pool.have() == 2 * kMiB &&
+                  r.serve.pool_figures().evicted == 1 && r.serve.pool_figures().made == 2 && r.since(l1).size() == 6 &&
+                  r.since(l1)[2] == b_goes && r.since(l1)[3] == kTree + "an image of the pool is made for the path up to 0 (2 MiB of room)\n" &&
+                  r.since(l1)[4] == capture_line_p("the generation end at " + std::to_string(kLong) + " (K/V of the branch, the state)",
+                                                   "2 vertices, 2 nodes, 0 MiB", true),
+              "admission: a larger image takes a smaller one's place: B goes for A");
+        const size_t l2 = r.written.size();
+        (void) a_chat(r, 950, kShort);   // (a chat of B's size: its path has no image)
+        check(r.pool.allocs == 2 && r.pool.frees == 1 && r.pool.live.size() == 1 && r.serve.pool_figures().evicted == 1 &&
+                  r.since(l2).size() == 5 && r.since(l2)[2] == kKeptLarger("24576", "1", "0"),
+              "admission: the smaller one's return does not trade the pool back");
+        check(mounts_from_image(r, g_a, 100, kLong) && r.pool.frees == 1 && r.serve.pool_figures().hits == 1,
+              "admission: A's turn after B's return is still a hit");
+    }
+    {
+        // two images of one size: neither takes the other's place (they would trade the pool back and forth, and
+        // neither path would ever be found)
+        Rig r(1ll << 30, false, 3 * kMiB, 8);
+        r.set_main();
+        CkptVertex* const g_a = a_chat(r, 100, kLong);
+        const size_t l = r.written.size();
+        (void) a_chat(r, 300, kLong);
+        check(r.pool.allocs == 1 && r.pool.frees == 0 && r.pool.live.size() == 1 && r.serve.pool_figures().evicted == 0 &&
+                  r.since(l).size() == 5 && r.since(l)[2] == kKeptLarger("32768", "2", "0"),
+              "admission: two of a size: the second goes without, the first stays");
+        check(mounts_from_image(r, g_a, 100, kLong) && r.pool.frees == 0, "admission: two of a size: the first is still found");
+    }
+    {
+        // the pool holds a large image and two small ones (2 + 1 + 1 MiB, full); a 1.5 MiB image wants in.  Room is
+        // made from the small ones only - both, for one is not 1.5 MiB - and the large one is not touched: it is
+        // still found after it
+        Rig r(1ll << 30, false, 4 * kMiB, 8);
+        r.set_main();
+        CkptVertex* const g_a = a_chat(r, 100, kLong);    // 2 MiB
+        (void) a_chat(r, 300, kSmall);                     // 1 MiB
+        (void) a_chat(r, 500, kSmall);                     // 1 MiB: the pool is full
+        check(r.pool.have() == 4 * kMiB && r.pool.live.size() == 3, "admission: 2 + 1 + 1 MiB fill a 4 MiB pool");
+        const size_t l = r.written.size();
+        (void) a_chat(r, 700, kShort);                    // 1.5 MiB
+        const std::string small_goes = kTree + "the pool lets an image go: the path up to " + std::to_string(kSmall) +
+                                       " (1 MiB), for a larger one\n";
+        check(r.pool.allocs == 4 && r.pool.frees == 2 && r.pool.live.size() == 2 && r.pool.have() == 2 * kMiB + 3 * kMiB / 2 &&
+                  r.serve.pool_figures().evicted == 2 && r.since(l).size() == 7 && r.since(l)[2] == small_goes &&
+                  r.since(l)[3] == small_goes && r.since(l)[4] == kTree + "an image of the pool is made for the path up to 0 (1 MiB of room)\n",
+              "admission: room is made from the small ones, as many as it takes; the large one is not touched");
+        check(mounts_from_image(r, g_a, 100, kLong) && r.pool.frees == 2, "admission: the large one is still found after it");
+    }
+    {
+        // a 2.5 MiB image is larger than the 2 MiB one too: both smaller ones may go for it, and do (1 MiB is not
+        // 2.5).  This is the rule - a larger image takes the place of a run of smaller ones - not a failure of it
+        Rig r(1ll << 30, false, 3 * kMiB, 8);
+        r.set_main();
+        (void) a_chat(r, 100, kLong);                     // 2 MiB
+        (void) a_chat(r, 300, kSmall);                    // 1 MiB: the pool is full
+        const size_t l = r.written.size();
+        (void) a_chat(r, 700, kHuge);                     // 2.5 MiB
+        check(r.pool.allocs == 3 && r.pool.frees == 2 && r.pool.live.size() == 1 && r.pool.have() == 5 * kMiB / 2 &&
+                  r.serve.pool_figures().evicted == 2 && r.since(l).size() == 7 &&
+                  r.since(l)[2] == kTree + "the pool lets an image go: the path up to " + std::to_string(kSmall) + " (1 MiB), for a larger one\n" &&
+                  r.since(l)[3] == kTree + "the pool lets an image go: the path up to " + std::to_string(kLong) + " (2 MiB), for a larger one\n" &&
+                  r.since(l)[4] == kTree + "an image of the pool is made for the path up to 0 (2 MiB of room)\n",
+              "admission: an image larger than all of them takes the smaller ones' place, the smallest first, as many as it takes");
+    }
+    {
+        // the smaller ones together do not make room: none goes.  (2.5 MiB and 1 MiB in a 4 MiB pool; another 2.5 MiB
+        // image wants in: it is not larger than the 2.5 MiB one, so only the 1 MiB image may go - and 1 MiB is not
+        // the 2 MiB it would take.  Nothing is let go, and both are still found)
+        Rig r(1ll << 30, false, 4 * kMiB, 8);
+        r.set_main();
+        CkptVertex* const g_h = a_chat(r, 700, kHuge);    // 2.5 MiB
+        CkptVertex* const g_s = a_chat(r, 300, kSmall);   // 1 MiB
+        check(r.pool.live.size() == 2 && r.pool.have() == 5 * kMiB / 2 + kMiB, "admission: 2.5 MiB and 1 MiB sit in a 4 MiB pool");
+        const size_t l = r.written.size();
+        (void) a_chat(r, 900, kHuge);                     // another 2.5 MiB
+        check(r.pool.allocs == 2 && r.pool.frees == 0 && r.pool.live.size() == 2 && r.serve.pool_figures().evicted == 0 &&
+                  r.since(l).size() == 5 && r.since(l)[2] == kKeptLarger("40960", "2", "1"),
+              "admission: the smaller ones together would not make room: none of them goes");
+        check(mounts_from_image(r, g_h, 700, kHuge) && mounts_from_image(r, g_s, 300, kSmall) && r.pool.frees == 0,
+              "admission: nothing was let go, and both are still found");
+    }
+    {
+        // the image let go had a branch on its way to the host tree: it lands first (nothing is read from a freed
+        // image), as before the rule - the flush is asked before the line that lets it go
+        Rig r(1ll << 30, false, 3 * kMiB, 8);
+        r.set_main();
+        (void) a_chat(r, 900, kShort);
+        check(r.pool.held.size() == 1 && r.pool.flushes == 0, "admission: B's branch is on its way");
+        (void) a_chat(r, 100, kLong);
+        check(r.pool.frees == 1 && r.pool.flushes == 1 && r.pool.held.size() == 1 && r.pool.violations == 0 &&
+                  r.pool.flush_at.size() == 1 && r.says(kTree + "the pool lets an image go: the path up to " + std::to_string(kShort) + " ("),
+              "admission: the image let go had its branch landed first; the new image's own is on its way");
+    }
+    {
+        // the pool (3 MiB) holds B (2 MiB) and A's own 1 MiB image; A comes back asking room for 1.5 MiB.  A's image
+        // was let go with B's arrival (the session was B's), so this is a NEW image for A's path, not a growth of the
+        // old one: the old 1 MiB image still counts.  The shortfall is 2 + 1.5 - 3 = 1.5 MiB; B is larger than what is
+        // asked and may not go, and the only image smaller than 1.5 MiB is A's own 1 MiB one, which would not make
+        // room - so none goes.  B stays, A's old image stays, and the capture's branch takes the host tree
+        Rig r(1ll << 30, false, 3 * kMiB, 8);
+        r.set_main();
+        (void) a_chat(r, 900, kLong);                      // B: 2 MiB
+        (void) a_chat(r, 100, kSmall);                     // A: 1 MiB
+        check(r.pool.have() == 3 * kMiB && r.pool.live.size() == 2, "admission: 2 MiB and 1 MiB fill the pool");
+        const size_t l = r.written.size();
+        (void) a_chat(r, 100, kShort);                     // the same chat again: A asks for room for 1.5 MiB
+        check(r.serve.pool_figures().grown == 0 && r.pool.frees == 0 && r.pool.live.size() == 2 && r.pool.have() == 3 * kMiB &&
+                  r.pool.allocs == 2 && r.serve.pool_figures().evicted == 0 && r.since(l).size() == 5 &&
+                  r.since(l)[2] == kKeptLarger("24576", "1", "1"),
+              "admission: 1.5 MiB asked of a full pool of 2 MiB and 1 MiB: the smaller 1 MiB would not make room, none goes");
+    }
+    {
+        // ... and it stops as soon as there is room: the pool (5 MiB) holds 2 + 1 + 1 MiB; a 1.5 MiB image wants in,
+        // half a MiB is short, ONE of the 1 MiB images makes that - and the other stays (2 + 1 + 1.5 of 5 MiB after)
+        Rig r(1ll << 30, false, 5 * kMiB, 8);
+        r.set_main();
+        (void) a_chat(r, 100, kLong);                     // 2 MiB
+        (void) a_chat(r, 300, kSmall);                    // 1 MiB
+        (void) a_chat(r, 500, kSmall);                    // 1 MiB
+        check(r.pool.have() == 4 * kMiB && r.pool.live.size() == 3, "admission: 2 + 1 + 1 MiB in a 5 MiB pool");
+        const size_t l = r.written.size();
+        (void) a_chat(r, 700, kShort);                    // 1.5 MiB
+        check(r.pool.allocs == 4 && r.pool.frees == 1 && r.pool.live.size() == 3 && r.pool.have() == 9 * kMiB / 2 &&
+                  r.serve.pool_figures().evicted == 1 && r.since(l).size() == 6 &&
+                  r.since(l)[2] == kTree + "the pool lets an image go: the path up to " + std::to_string(kSmall) + " (1 MiB), for a larger one\n" &&
+                  r.since(l)[3] == kTree + "an image of the pool is made for the path up to 0 (1 MiB of room)\n",
+              "admission: it lets go as few as make room, and no more: one 1 MiB image, the other stays");
+    }
+    {
+        // a growth: the image the new one replaces is of no account - neither as room the pool has, nor as one that
+        // may go.  B (2 MiB) is in a 4 MiB pool; chat A's path grows in the session, capture by capture, past its
+        // image's room (16,384 cells) into a 2 MiB image.  2 + 2 is the pool: nothing is let go - the old 1 MiB image
+        // goes only as the new one's replaced one, and B, of the new image's own size, is not touched.  (The old
+        // image counted as room the pool has would have made a MiB short of it, and had the old image go "for a
+        // larger one" - a line the truth never writes)
+        Rig r(1ll << 30, false, 4 * kMiB, 8);
+        r.set_main();
+        (void) a_chat(r, 900, kLong);                     // B: 2 MiB
+        Seq live = first_prompt(100);
+        while ((int64_t) live.size() < kSmall) live = cat(live, run((int64_t) live.size(), 2000, 600));
+        (void) r.serve.arrive(live, {}, false, {}, {}, true, true, 0);
+        (void) r.serve.capture(r.host, r.serve.main(), CkptPoint::GenerationEnd, (int64_t) live.size(), live, {});
+        check(r.pool.have() == 3 * kMiB && r.pool.live.size() == 2, "admission (growth): 2 MiB and A's 1 MiB sit in a 4 MiB pool");
+        const size_t l = r.written.size();
+        while ((int64_t) live.size() < 18050) {
+            live = cat(live, run((int64_t) live.size(), 2000, 600));
+            (void) r.serve.capture(r.host, r.serve.main(), CkptPoint::GenerationEnd, (int64_t) live.size(), live, {});
+        }
+        check(r.serve.pool_figures().grown == 1 && r.pool.frees == 1 && r.pool.allocs == 3 && r.pool.live.size() == 2 &&
+                  r.pool.have() == 4 * kMiB && r.serve.pool_figures().evicted == 0 && !r.since(l).empty() &&
+                  !r.says("for a larger one") && !r.says("the pool keeps its larger images") &&
+                  r.says(kTree + "the image of the path up to " + std::to_string(16050) + " is grown (2 MiB of room)\n"),
+              "admission (growth): the replaced image is of no account: 2 + 2 is the pool, nothing let go, B untouched");
+        (void) l;
+    }
+}
+
 // ---- the startup line, what does not go with the tree, the two positions
 void the_flags() {
     Config c;
@@ -1392,6 +1705,127 @@ void the_flags() {
     check(prompt_end_position(in_picture, 0, true, 248056) == -1, "positions: no prompt end inside a picture");
     check(join_ids({1, 22, 333}) == "1,22,333" && join_ids({}).empty(), "the ids of a list, comma-separated");
 }
+const std::string kKeptLargerCard(const std::string& cells, const std::string& mib, const std::string& smaller,
+                                  const std::string& card) {
+    return kTree + "no image with room for " + cells + " cells (" + mib + " MiB): the pool keeps its larger images: " + smaller +
+           " MiB of smaller ones would not make room (the card has " + card + " MiB more to give)\n";
+}
+/// The card's side is in the rule before anything is let go: the pool asks the host what the card can still give
+/// (Pool::room), and the shortfall is the budget's or the card's, whichever is more.  So no image goes for one the
+/// card would refuse, and where the card is short, a smaller image goes for the larger one as the rule always had it
+void the_pool_card() {
+    const std::string a_goes = kTree + "the pool lets an image go: the path up to " + std::to_string(kLong) +
+                               " (2 MiB): the image made for the path up to 33050 holds all of it\n";
+    const std::string x_goes = kTree + "the pool lets an image go: the path up to " + std::to_string(kShort) +
+                               " (1 MiB), for a larger one\n";
+    // in a 4 MiB pool the growth's refusal comes by the rule itself (the card gives nothing, and the other path's image
+    // is all there is smaller): nothing goes, the image stays as it was; then the card's room comes back
+    const auto stale = [](Rig& r, Seq& live) {
+        (void) a_path_past_its_image(r, live);
+        r.pool.card_room_bytes = 0;
+        (void) r.serve.capture(r.host, r.serve.main(), CkptPoint::GenerationEnd, (int64_t) live.size(), live, {});
+        r.pool.card_room_bytes = 5 * (int64_t) kMiB;
+        check(r.pool.frees == 0 && r.pool.live.size() == 2 && r.serve.pool_figures().grown == 0,
+              "card: the growth is refused with nothing let go (the card gives nothing, the smaller one would not make room)");
+    };
+    {
+        // the pool has room to spare (3.5 of 8 MiB), the card 1.5 MiB: the new image (3 MiB) is short of 1.5 - the
+        // covered image's 2 MiB.  It goes before the card is asked, the other path's stays, the image is made
+        Rig r(1ll << 30, false, 8 * kMiB, 8);
+        r.set_main();
+        Seq live;
+        (void) outgrown(r, live);
+        r.pool.card_room_bytes = 3 * kMiB / 2;
+        live = cat(live, run((int64_t) live.size(), 1000, 801));
+        CkptVertex* const v2 = r.serve.capture(r.host, r.serve.main(), CkptPoint::GenerationEnd, (int64_t) live.size(), live, {});
+        check(v2 != nullptr && r.pool.allocs == 3 && r.pool.frees == 1 && r.pool.live.size() == 2 && r.pool.live[0]->cells == 24576 &&
+                  r.pool.live[1]->cells == 49152 && r.pool.card_room_bytes == (int64_t) (kMiB / 2) && r.says(a_goes) &&
+                  r.serve.pool_figures().covered == 1 && r.serve.pool_figures().evicted == 0,
+              "card: short of what the covered image holds, that one goes for the new one; the other path's stays");
+    }
+    {
+        // ... and where even all the smaller ones (3.5 MiB) would not make room on the card (1 MiB) for 5 MiB: none
+        // goes, and the card is not asked
+        Rig r(1ll << 30, false, 8 * kMiB, 8);
+        r.set_main();
+        Seq live;
+        CkptVertex* const v = outgrown(r, live);
+        r.pool.card_room_bytes = (int64_t) kMiB;
+        live = cat(live, run((int64_t) live.size(), 33000, 801));   // 66050: 5 MiB of room
+        const size_t l = r.written.size();
+        const int tries = r.pool.alloc_tries;
+        CkptVertex* const v2 = r.serve.capture(r.host, r.serve.main(), CkptPoint::GenerationEnd, (int64_t) live.size(), live, {});
+        check(v2 != nullptr && v2->parent == v && r.pool.alloc_tries == tries && r.pool.frees == 0 && r.pool.live.size() == 2 &&
+                  r.pool.have() == 7 * kMiB / 2 && r.since(l).size() == 3 && r.since(l)[0] == kKeptLargerCard("81920", "5", "3", "1") &&
+                  r.serve.pool_figures().covered == 0 && r.serve.pool_figures().evicted == 0,
+              "card: the smaller ones would not make room on the card either: none goes, the card is not asked");
+    }
+    {
+        // a growth the card is 0.5 MiB short of, with another path's 1.5 MiB image the one smaller than it: that one
+        // goes for the larger one and the growth is made - not left for a new image to be made beside the old one
+        Rig r(1ll << 30, false, 8 * kMiB, 8);
+        r.set_main();
+        Seq live;
+        CkptVertex* const g_a = a_path_past_its_image(r, live);
+        r.pool.card_room_bytes = 5 * kMiB / 2;
+        CkptVertex* const v = r.serve.capture(r.host, r.serve.main(), CkptPoint::GenerationEnd, (int64_t) live.size(), live, {});
+        check(v != nullptr && v->parent == g_a && r.pool.allocs == 3 && r.pool.frees == 2 && r.pool.live.size() == 1 &&
+                  r.pool.live[0]->cells == 49152 && r.says(x_goes) &&
+                  r.says(kTree + "the image of the path up to " + std::to_string(kLong) + " is grown (3 MiB of room)\n") &&
+                  r.serve.pool_figures().grown == 1 && r.serve.pool_figures().evicted == 1 && r.serve.pool_figures().covered == 0,
+              "card: a smaller image makes room on the card for a growth: it goes for the larger one, the growth is made");
+    }
+    {
+        // the card has room (5 MiB) and the 3 MiB budget asks what the one smaller image (the path's own 1 MiB) would
+        // not make for a 2 MiB one, the other path's 2 MiB being as large: the rule goes by the budget - none goes, the
+        // covered image stays too (the new one is not made), and the line does not blame the card
+        Rig r(1ll << 30, false, 3 * kMiB, 8);
+        r.set_main();
+        (void) a_chat(r, 900, kLong);                       // the other path's: 2 MiB
+        (void) a_chat(r, 100, kSmall);                      // the path's: 1 MiB
+        r.pool.card_room_bytes = 5 * kMiB;
+        Seq live = first_prompt(100);
+        while ((int64_t) live.size() < kLong) live = cat(live, run((int64_t) live.size(), 2000, 600));
+        (void) r.serve.capture(r.host, r.serve.main(), CkptPoint::GenerationEnd, (int64_t) live.size(), live, {});   // its growth (2 MiB): refused by the rule
+        live = cat(live, run(kLong, 500, 801));             // 20550: a new image asks 2 MiB, the path's old one is covered
+        const size_t l = r.written.size();
+        const int tries = r.pool.alloc_tries;
+        (void) r.serve.capture(r.host, r.serve.main(), CkptPoint::GenerationEnd, (int64_t) live.size(), live, {});
+        check(r.pool.allocs == 2 && r.pool.alloc_tries == tries && r.pool.frees == 0 && r.pool.live.size() == 2 &&
+                  r.since(l).size() == 3 && r.since(l)[0] == kKeptLarger("32768", "2", "1") &&
+                  r.serve.pool_figures().covered == 0 && r.serve.pool_figures().evicted == 0,
+              "card: with room on the card the budget asks still: none goes, and the line does not blame the card");
+    }
+    {
+        // ... and where the budget's shortfall is met (a 3 MiB image into the 4 MiB pool): both smaller ones go, the
+        // covered one first - the card's room is no leave to hold over the budget
+        Rig r(1ll << 30, false, 4 * kMiB, 8);
+        r.set_main();
+        Seq live;
+        stale(r, live);
+        live = cat(live, run((int64_t) live.size(), 1000, 801));
+        CkptVertex* const v2 = r.serve.capture(r.host, r.serve.main(), CkptPoint::GenerationEnd, (int64_t) live.size(), live, {});
+        check(v2 != nullptr && r.pool.allocs == 3 && r.pool.frees == 2 && r.pool.live.size() == 1 && r.pool.live[0]->cells == 49152 &&
+                  r.pool.have() == 3 * kMiB && r.says(a_goes) && r.says(x_goes) && r.serve.pool_figures().covered == 1 &&
+                  r.serve.pool_figures().evicted == 1,
+              "card: the budget's shortfall is met though the card has room: both smaller ones go, the covered one first");
+    }
+    {
+        // the card is already 0.5 MiB below its floor (negative room): two 1 MiB images would cover 2 MiB on paper,
+        // not the 2.5 MiB the deficit adds - none goes, the card is not asked, and the line says 0 MiB more to give
+        Rig r(1ll << 30, false, 8 * kMiB, 8);
+        r.set_main();
+        (void) a_chat(r, 900, kSmall);
+        (void) a_chat(r, 500, kSmall);
+        r.pool.card_room_bytes = -(int64_t) (kMiB / 2);
+        const int tries = r.pool.alloc_tries;
+        CkptVertex* const g = a_chat(r, 100, kLong);
+        check(g != nullptr && r.pool.allocs == 2 && r.pool.alloc_tries == tries && r.pool.frees == 0 && r.pool.live.size() == 2 &&
+                  r.says(kKeptLargerCard("32768", "2", "2", "0")) && r.serve.pool_figures().evicted == 0 &&
+                  r.serve.pool_figures().covered == 0,
+              "card: a deficit below the card's floor is in the shortfall: none goes, the card is not asked");
+    }
+}
 }  // namespace
 
 int main() {
@@ -1402,6 +1836,9 @@ int main() {
     a_restored_session();
     attaching();
     the_pool();
+    the_pool_admission();
+    the_pool_covered();
+    the_pool_card();
     slots();
     the_flags();
     if (const char* out = std::getenv("STRATA_CKPT_SERVE_TEST_LINES")) {

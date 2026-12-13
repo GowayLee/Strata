@@ -14979,17 +14979,29 @@ int main(int argc, char** argv) {
             size_t free_at_start = 0, total_vram = 0;
             (void) cudaMemGetInfo(&free_at_start, &total_vram);   // (after the load, before any slot or image)
             strata::program::ckpt_serve::Pool pool;
-            pool.bytes = [&tree_layout](int64_t cells) { return strata::core::conversation_kv_mirror_bytes(tree_layout, cells); };
-            pool.alloc = [&tree_layout, &tree_mirrors, keep_free, ring_bytes, free_at_start](int64_t cells, std::string& why) -> void* {
+            // by value in pool.alloc and pool.room below (same lifetime rule as `same`): both use the exact same floor
+            const auto keep_now = [&tree_mirrors, keep_free, ring_bytes, free_at_start](std::optional<size_t> free_bytes) -> size_t {
                 size_t keep = keep_free;
                 if (ring_bytes > 0) {   // what went of the card's free memory since the start, the pool's own images aside, is
                                         // the ring's; a --kv-grow's bytes land here too, and then the ring's lazy slots may
                                         // not fit (their own rule refuses them)
-                    size_t fr = 0, tot = 0, held = 0;
+                    size_t fr = free_bytes.value_or(0), tot = 0, held = 0;
                     for (const std::unique_ptr<strata::core::ConversationKvMirror>& i : tree_mirrors) held += i->bytes;
-                    const size_t gone = cudaMemGetInfo(&fr, &tot) == cudaSuccess && free_at_start > fr + held ? free_at_start - fr - held : 0;
+                    const bool ok = free_bytes.has_value() || cudaMemGetInfo(&fr, &tot) == cudaSuccess;
+                    const size_t gone = ok && free_at_start > fr + held ? free_at_start - fr - held : 0;
                     keep += ring_bytes > gone ? ring_bytes - gone : 0;
                 }
+                return keep;
+            };
+            pool.bytes = [&tree_layout](int64_t cells) { return strata::core::conversation_kv_mirror_bytes(tree_layout, cells); };
+            pool.room = [keep_now]() -> std::optional<int64_t> {
+                size_t fr = 0, tot = 0;
+                if (cudaMemGetInfo(&fr, &tot) != cudaSuccess) return std::nullopt;
+                const size_t keep = keep_now(fr);
+                return fr >= keep ? (int64_t) (fr - keep) : -(int64_t) (keep - fr);
+            };
+            pool.alloc = [&tree_layout, &tree_mirrors, keep_now](int64_t cells, std::string& why) -> void* {
+                const size_t keep = keep_now(std::nullopt);
                 std::unique_ptr<strata::core::ConversationKvMirror> m(new strata::core::ConversationKvMirror());
                 if (!strata::core::conversation_kv_mirror_alloc(tree_layout, cells, keep, *m, why)) return nullptr;
                 tree_mirrors.push_back(std::move(m));

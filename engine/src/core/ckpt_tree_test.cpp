@@ -724,14 +724,14 @@ void point_codes() {
     std::string w;
     for (std::istringstream in(s.tree.structure_dump()); in >> w;) f.push_back(w);
     auto code_at = [&](int64_t pos) -> long long {
-        for (size_t i = 10; i + 6 < f.size(); i += 7)
+        for (size_t i = 10; i + 7 < f.size(); i += 8)
             if (std::atoll(f[i + 3].c_str()) == pos) return std::atoll(f[i + 2].c_str());
         return -1;
     };
     check(root && p && a && g && code_at(30) == 0 && code_at(32) == 1 && code_at(33) == 3 && code_at(40) == 2,
           "codes: the dump carries each capture's code");
-    bool within = f.size() == 10 + 7 * 4;
-    for (size_t i = 10; i + 6 < f.size(); i += 7)
+    bool within = f.size() == 10 + 8 * 4 + 2;             // the records, then `img 0`
+    for (size_t i = 10; i + 7 < f.size() && f[i] != "img"; i += 8)
         within = within && std::atoll(f[i + 2].c_str()) >= 0 && std::atoll(f[i + 2].c_str()) <= 3;
     check(within, "codes: four records, none of a kind the tree no longer captures (" + std::to_string(f.size()) + ")");
 }
@@ -927,7 +927,7 @@ void before_kv_free() {
 void dumping() {
     Sim u;
     const std::string empty = u.tree.structure_dump();
-    check(empty.rfind("structure v1 now ", 0) == 0 && empty.find(" tip -1 n 0") != std::string::npos,
+    check(empty.rfind("structure v2 now ", 0) == 0 && empty.find(" tip -1 n 0 img 0") != std::string::npos,
           "dumping: an empty tree dumps its header and nothing else");
 
     Sim s;
@@ -942,7 +942,7 @@ void dumping() {
     s.set_clock(1600);
     const std::string d = s.tree.structure_dump();
 
-    struct Rec { int64_t id, par, point, pos, flags, bytes; double idle; };
+    struct Rec { int64_t id, par, point, pos, flags, bytes; double idle; int64_t tag; };
     std::vector<Rec> recs;
     std::vector<std::string> f;
     {
@@ -950,16 +950,21 @@ void dumping() {
         std::string w;
         while (in >> w) f.push_back(w);
     }
-    for (size_t i = 10; i + 6 < f.size(); i += 7)
+    size_t imgAt = f.size();
+    for (size_t i = 10; i + 7 < f.size() && f[i] != "img"; i += 8)
         recs.push_back({std::atoll(f[i].c_str()), std::atoll(f[i + 1].c_str()), std::atoll(f[i + 2].c_str()),
                         std::atoll(f[i + 3].c_str()), std::atoll(f[i + 4].c_str()), std::atoll(f[i + 5].c_str()),
-                        std::atof(f[i + 6].c_str())});
+                        std::atof(f[i + 6].c_str()), std::atoll(f[i + 7].c_str())});
+    for (size_t i = 10; i < f.size(); ++i)
+        if (f[i] == "img") { imgAt = i; break; }
     const size_t n = f.size() >= 10 ? (size_t) std::atoll(f[9].c_str()) : 0;
-    check(f.size() >= 10 && f[0] == "structure" && f[1] == "v1" && f[2] == "now" && f[4] == "rate" && f[6] == "tip" &&
+    check(f.size() >= 10 && f[0] == "structure" && f[1] == "v2" && f[2] == "now" && f[4] == "rate" && f[6] == "tip" &&
               f[8] == "n",
           "dumping: the header's fields are in order");
-    check(f.size() == 10 + 7 * n && n == s.tree.stats().vertices,
-          "dumping: one record of 7 numbers per vertex (" + std::to_string(f.size()) + " fields, " + std::to_string(n) +
+    check(imgAt < f.size() && f[imgAt] == "img" && f[imgAt + 1] == "0" && f.size() == imgAt + 2 &&
+              n == s.tree.stats().vertices,
+          "dumping: one record of 8 numbers per vertex and no mirrors on a plain tree (" + std::to_string(f.size()) +
+          " fields, " + std::to_string(n) +
           " vertices)");
     auto by_pos = [&](int64_t p) -> const Rec* {
         for (const Rec& r : recs)
@@ -968,9 +973,9 @@ void dumping() {
     };
     const Rec* root_rec = by_pos(30);
     const Rec* gen_rec = by_pos(70);
-    check(root_rec && root_rec->par == -1 && root_rec->point == 0 && root_rec->flags == 1 &&
-              root_rec->bytes > 0,
-          "dumping: the root's record: parent -1, point root, a state, K/V bytes");
+    check(root_rec && root_rec->par == -1 && root_rec->point == 0 && root_rec->flags == 1 && root_rec->bytes > 0 &&
+              root_rec->tag == 0,
+          "dumping: the root's record: parent -1, point root, a state, K/V bytes, no ring tag without a ring");
     check(gen_rec && root_rec && gen_rec->par == root_rec->id && gen_rec->point == 2 && gen_rec->flags == 1,
           "dumping: the generation-end hangs under the root and keeps the state the capture gave it");
     check(f.size() >= 10 && gen_rec && f[7] == std::to_string(gen_rec->id),

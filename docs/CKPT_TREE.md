@@ -342,7 +342,7 @@ off`.  Most lines end with `tree: V vertices, N nodes, B MiB`.
 | `for the capture at P the budget lets a tail go: from the leaf at L up to U, C tokens of K/V, N nodes, idle I s, B MiB` | the pruning |
 | `the stopped read leaves the cells of this prompt's first N tokens` | a prefill stopped between chunks |
 | `the arena: N MiB reserved[ on the card's NUMA node \| on the engine's own node (the card's was refused) \| , the node not known], no transparent huge pages` | the tree's arena at the start (§17) |
-| `an image of the pool is made for the path up to P (M MiB of room)`, `the image of the path up to P is grown (M MiB of room)`, `the pool lets an image go: the path up to P (M MiB), the least recently used`, `an image of the pool goes with its path: up to P (M MiB)`, `no image with room for C cells (M MiB): ...` | the images (§17) |
+| `an image of the pool is made for the path up to P (M MiB of room)`, `the image of the path up to P is grown (M MiB of room)`, `the pool lets an image go: the path up to P (M MiB), for a larger one` (before 12-13: `..., the least recently used`), `the pool lets an image go: the path up to P (M MiB): the image made for the path up to P' holds all of it` (covered), `an image of the pool goes with its path: up to P (M MiB)`, `no image with room for C cells (M MiB): the pool's B MiB are taken` \| `... : the pool keeps its larger images: S MiB of smaller ones would not make room[ (the card has N MiB more to give)]` \| `... : <the card's reason>` | the images (§17) |
 | `mounted the node at P in T ms: the K/V of [F, P) (the cells agreed to C) from an image of the pool, the state with it` | a mount out of an image |
 | `... in T ms: sync .., state .., K/V .., image I; the branch's K/V is written back in the background; tree: ...` | a capture the write-back took (the `image` step, format 4) |
 | `the write-back declines the branch of the capture at P (...): it is copied out as before` | a capture the write-back would not take - the branch went to the host tree on the request's path |
@@ -524,10 +524,23 @@ a path is the cells rounded up to 8192 and one quantum more, so a path grows int
 - *At a capture* (the main context's alone), the branch goes device to device into the path's image first, and the path
   outgrowing its image has a bigger one made from the session.  No image (none fits, said in a line): the capture takes
   the host tree as before.
-- *The pool*: the sum of the images' bytes is kept within the budget.  The images whose tip the tree let go of go first,
-  then, while the budget leaves no room, the least recently used ones that are neither the request's hit nor the image a
-  growth replaces.  The card's own rule is the host's (`Pool::alloc`): after an allocation 1.5 GiB stays free for the
-  engine's work, besides what the state ring has not taken yet of its own.
+- *The pool*: the sum of the images' bytes is kept within the budget.  The images whose tip the tree let go of go first
+  (that is taking dead room back, whatever their size).  Then the pool's rule (2026-12-13): a new image takes the place
+  only of images **strictly smaller** than itself, the smallest first, and lets go as few as make room; an image already
+  in the pool is never let go for one of its own size (two paths of a size would trade the pool back and forth, and
+  neither would ever be found) nor for a smaller one.  When the smaller ones all together would not make room, none goes:
+  the new image is done without (a line says so) and the path takes the host tree.  A growth's old image is of no account
+  either way (neither room the pool has, nor one that may go).  Two further pieces sit in the same rule (2026-12-13, §23):
+  - *Covered images*: an image already in the pool whose tip lies on the path the new image is made for (e.g. a path's
+    earlier image left behind after a refused growth) is held whole by the new one.  Once the rule says the new image is
+    made, covered images are first in line to give room regardless of size, and any that remained after allocation are
+    retired (logged as `holds all of it`, counted in `covered`); while the rule says none goes, they stay as any other.
+  - *The card's room*: the host tells the pool (`Pool::room`) how much VRAM the card can still give by the same floor as
+    `Pool::alloc` (1.5 GiB for the engine's work plus what the state ring has not taken yet; negative when already short
+    of that floor).  The shortfall is the budget's or the card's, whichever is more: when even the smaller images
+    together cannot clear it, none is evicted and the card is not asked (refusal line adds `(the card has N MiB more to
+    give)` when the card is the tighter bound); when they can, strictly smaller images give room for the card too.
+  No clock, no history: the rule reads the pool's sizes, the path, and the card's live room alone.
 
 **The write-back.**  The image is the staging: a capture's branch is not read device to host on the request's path any
 more.  `ConversationKvWriter::stage` allocates the host range and leaves it unfilled; the writer's thread fills it from

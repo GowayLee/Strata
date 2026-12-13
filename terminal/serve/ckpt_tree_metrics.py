@@ -23,10 +23,13 @@ The lines have a number: the engine's startup line says `log format N` (kLogForm
 ckpt_tree_serve.hpp), and this reader is written for formats up to KNOWN_FORMAT.  Format 4 is the pool's: images of the
 tree's paths in VRAM (--ckpt-tree-images; a capture's branch goes device to device into one and is written back into the
 host tree in the background, a request that comes back through the path mounts from it), the host arena the tree's K/V
-segments come out of (--ckpt-tree-arena), and a capture's times by step.  A `ckpt tree` line that none of the
-patterns here knows is counted (`unclaimed`), and an engine with a newer format than this reader is said so in the log
-once: the tree works either way, a number or two is missing.  The two sides are held together by tests: the engine's
-ckpt_tree_serve_test hands out the lines it wrote (STRATA_CKPT_SERVE_TEST_LINES=<file>), and
+segments come out of (--ckpt-tree-arena), and a capture's times by step.  5 is the one --ckpt flag.  6 is the
+structure dump's v2: a vertex's record carries the state ring's tag its state holds (which holders the webui lights),
+and the line ends with the pool's mirrors - a tip in the dump's own numbering and a size, so the webui ties a shelf
+slice to the path it holds; a v1 dump (an older engine's log still on the disk) reads as it did.  A `ckpt tree` line
+that none of the patterns here knows is counted (`unclaimed`), and an engine with a newer format than this reader is
+said so in the log once: the tree works either way, a number or two is missing.  The two sides are held together by
+tests: the engine's ckpt_tree_serve_test hands out the lines it wrote (STRATA_CKPT_SERVE_TEST_LINES=<file>), and
 serve/test_ckpt_tree.py reads a copy of them - a line changed on one side fails the other.
 
 install(server) patches the module `import serve.server as server` gives.  The fork's own server.py calls it at its end;
@@ -40,7 +43,7 @@ from array import array
 from collections import deque
 
 MIB = 1048576
-KNOWN_FORMAT = 5                    # the engine's kLogFormat this reader's patterns are written for
+KNOWN_FORMAT = 6                    # the engine's kLogFormat this reader's patterns are written for
 SEAM_MAX = 8 * MIB                  # the seam log: over this it is moved to .1 (a line per seam: it seldom grows here)
 SEAM_KEEP = 8                       # SeamLog keeps the last engine requests: a request that comes back to a chain after others still finds its reply
 SEAM_WINDOW = 64                    # how many tokens on either side of a seam are compared as text
@@ -70,9 +73,10 @@ def _fresh():
             "kv_tokens_moved": 0,            # that K/V, in tokens
             "mounts_image": 0,               # mounts that took the K/V from an image of the pool (device to device)
             "image_tokens": 0,               # that K/V, in tokens
-            "pool": {"made": 0, "grown": 0, "evicted": 0, "gone": 0, "refused": 0, "failed": 0, "declined": 0,
+            "pool": {"made": 0, "grown": 0, "evicted": 0, "covered": 0, "gone": 0, "refused": 0, "failed": 0, "declined": 0,
                      "last_refused": None, "last_declined": None},
-                                             # images made for a path, grown, let go by the pool's budget, gone with their path;
+                                             # images made for a path, grown, let go for a larger one, let go because a new
+                                             # image of the same path holds all of them (covered), gone with their path;
                                              # not made for want of room (the last one's reason); a copy that failed
             "staged": 0,                     # captures whose branch the write-back took to the host tree in the background
             "writeback_failed": 0,           # ... and the write-backs that failed (the tree's nodes went with them)
@@ -92,11 +96,16 @@ def _fresh():
             "stopped_reads": 0,              # reads stopped inside a chunk: the cells of what was read stay
             "mount_failures": 0, "verifies": 0, "verify_ms_max": 0.0, "differs": 0,
             "last_event": None, "last_tokens": None, "last_at": None,   # captured / mounted: a position, and when
+            "last_op": None,                 # latest cross-tier op (mount_image|mount_host|mount_state|capture_staged|capture_host)
             "capture_ms_last": None,        # the last capture's whole time (ms)
             "unclaimed": 0, "last_unclaimed": None,   # ckpt tree lines no pattern here knows; the last one's text
             "structure": None}               # the last structure line's shape: {"at": the engine's epoch, "rate", "tip",
-                                                 # "others" (the batch slots' tips), "nodes"}; a node
-                                                 # {id, par, point, pos, state, bytes, tokens, idle}, idle from the dump on
+                                                 # "others" (the batch slots' tips), "images" (the pool's mirrors:
+                                                 # a {"tip", "mib"} each, tips in the dump's own numbering; v2 only),
+                                                 # "nodes"}; a node
+                                                 # {id, par, point, pos, state, bytes, tokens, idle, tag}, the tag the
+                                                 # state ring's slot it holds (0: host RAM alone; v2 only; idle from
+                                                 # the dump on
 
 
 class TreeLog:
@@ -114,7 +123,7 @@ class TreeLog:
                     r"\(--ckpt-tree-images\))?")
     HEAD = re.compile(r"strata serve: ckpt tree(?: \(slot (\d+)\))?: (.*)$")   # [the slot (a batch slot's capture), the line's text]
     TAIL = re.compile(r"tree: (\d+) vertices, (\d+) nodes, (\d+) MiB")
-    STRUCT = re.compile(r"structure v1 now ([\d.]+) rate ([\d.]+) tip (-?\d+)(?: others (-?[\d,]+))? n (\d+)(?: (.*))?$")
+    STRUCT = re.compile(r"structure (v[12]) now ([\d.]+) rate ([\d.]+) tip (-?\d+)(?: others (-?[\d,]+))? n (\d+)(?: (.*))?$")
     MOUNT = re.compile(r"a request of (\d+) tokens mounts (the session's end|a node|nothing: read from token 0) "
                        r"\(reused (\d+); the cells agree to (\d+)\); (\d+) nodes? cleared(; a tool-result turn, no boundary is kept here)?")
     MOUNTED_KV = re.compile(r"mounted the node at (\d+) in ([\d.]+) ms: the K/V of \[(\d+), (\d+)\) \(the cells agreed to (\d+)\) "
@@ -134,7 +143,10 @@ class TreeLog:
     # the pool of images: one made for a path, grown, let go by the budget, gone with its path; none for want of room
     IMAGE_MADE = re.compile(r"an image of the pool is made for the path up to (\d+) \((\d+) MiB of room\)")
     IMAGE_GROWN = re.compile(r"the image of the path up to (\d+) is grown \((\d+) MiB of room\)")
-    IMAGE_EVICTED = re.compile(r"the pool lets an image go: the path up to (\d+) \((\d+) MiB\), the least recently used")
+    # (the least recently used: the pool's rule before 12-13; for a larger one: since, a new image takes the place of
+    # strictly smaller ones only - an engine of either rule may have written the log being read)
+    IMAGE_EVICTED = re.compile(r"the pool lets an image go: the path up to (\d+) \((\d+) MiB\), (?:the least recently used|for a larger one)")
+    IMAGE_COVERED = re.compile(r"the pool lets an image go: the path up to (\d+) \((\d+) MiB\): the image made for the path up to (\d+) holds all of it")
     IMAGE_GONE = re.compile(r"an image of the pool goes with its path: up to (\d+) \((\d+) MiB\)")
     NO_IMAGE = re.compile(r"no image with room for \d+ cells \(\d+ MiB\): (.*)$")
     IMAGE_FAILED = re.compile(r"the image of the path up to \d+ could not be (?:filled from the session|grown) \((.*)\)")
@@ -200,26 +212,38 @@ class TreeLog:
 
     def _structure(self, st, m):
         """The latest structure line: the tree's shape, carried as it is (idle counts from the dump; the page moves it on
-        by `at` - the serve layer does not touch it, so every /metrics gives the same fields).  The tokens of a node are
-        not in the line: they are its position less its parent's, and are worked out here.  A line that is not the shape
-        expected leaves the last one standing."""
+        by `at` - the serve layer does not touch it, so every /metrics gives the same fields).  v2's records carry the
+        state ring's tag, and after them the pool's mirrors; v1's (an older engine's log) read as they did.  The tokens
+        of a node are not in the line: they are its position less its parent's, and are worked out here.  A line that
+        is not the shape expected leaves the last one standing."""
         try:
-            at, rate, tip, n = float(m.group(1)), float(m.group(2)), int(m.group(3)), int(m.group(5))
-            others = [int(x) for x in m.group(4).split(",")] if m.group(4) else []   # --batch: the slots' tips
-            toks = m.group(6).split() if m.group(6) else []
-            if len(toks) != 7 * n:
+            ver, at, rate, tip, n = m.group(1), float(m.group(2)), float(m.group(3)), int(m.group(4)), int(m.group(6))
+            others = [int(x) for x in m.group(5).split(",")] if m.group(5) else []   # --batch: the slots' tips
+            toks = m.group(7).split() if m.group(7) else []
+            width, images = 7, []
+            if ver == "v2":
+                if len(toks) < n * 8 + 2 or toks[n * 8] != "img":
+                    return
+                mcount = int(toks[n * 8 + 1])
+                rest = toks[n * 8 + 2:]
+                if len(rest) != 2 * mcount:
+                    return
+                images = [{"tip": int(rest[i]), "mib": int(rest[i + 1])} for i in range(0, len(rest), 2)]
+                width, toks = 8, toks[:n * 8]
+            elif len(toks) != 7 * n:
                 return
             nodes, pos_of = [], {}
-            for i in range(0, len(toks), 7):
+            for i in range(0, len(toks), width):
                 vid, par, point, pos = int(toks[i]), int(toks[i + 1]), int(toks[i + 2]), int(toks[i + 3])
                 flags, byts, idle = int(toks[i + 4]), int(toks[i + 5]), float(toks[i + 6])
+                tag = int(toks[i + 7]) if width == 8 else 0   # the state ring's slot the state holds (v2; 0: host RAM)
                 pos_of[vid] = pos
                 nodes.append({"id": vid, "par": par, "point": point, "pos": pos, "state": bool(flags & 1),
-                              "bytes": byts, "tokens": 0, "idle": idle})
+                              "bytes": byts, "tokens": 0, "idle": idle, "tag": tag})
             for nd in nodes:   # a vertex's own K/V is what lies between its parent's position and its (the tree's own root: 0)
                 pp = 0 if nd["par"] < 0 else pos_of.get(nd["par"], 0)
                 nd["tokens"] = max(0, nd["pos"] - pp)
-            st["structure"] = {"at": at, "rate": rate, "tip": tip, "others": others, "nodes": nodes}
+            st["structure"] = {"at": at, "rate": rate, "tip": tip, "others": others, "images": images, "nodes": nodes}
         except (ValueError, IndexError):
             pass
 
@@ -286,9 +310,13 @@ class TreeLog:
             if how == "host":
                 st["mounts_kv"] += 1
                 st["kv_tokens_moved"] += int(m.group(4)) - int(m.group(3))
+                st["last_op"] = {"kind": "mount_host", "pos": int(m.group(1)), "from": int(m.group(3)), "ms": ms}
             elif how == "image":
                 st["mounts_image"] += 1
                 st["image_tokens"] += int(m.group(4)) - int(m.group(3))
+                st["last_op"] = {"kind": "mount_image", "pos": int(m.group(1)), "from": int(m.group(3)), "ms": ms}
+            else:
+                st["last_op"] = {"kind": "mount_state", "pos": int(m.group(1)), "from": None, "ms": ms}
             self._event("mounted", int(m.group(1)), now)
             return True
         m = self.IMAGE_NOT_COPIED.search(text)
@@ -310,6 +338,8 @@ class TreeLog:
                 c["image"] = c["image"] + float(m.group(9) or 0.0)
                 if m.group(10):
                     st["staged"] += 1
+            st["last_op"] = {"kind": "capture_staged" if (m.group(6) and m.group(10)) else "capture_host",
+                             "pos": int(m.group(2)), "from": None, "ms": ms}
             self._event("captured", int(m.group(2)), now)
             return True
         m = self.SKIP.search(text)
@@ -351,6 +381,9 @@ class TreeLog:
             return True
         if self.IMAGE_EVICTED.search(text):
             st["pool"]["evicted"] += 1
+            return True
+        if self.IMAGE_COVERED.search(text):
+            st["pool"]["covered"] += 1
             return True
         if self.IMAGE_GONE.search(text):
             st["pool"]["gone"] += 1
@@ -609,7 +642,7 @@ def _prometheus(tree) -> list:
     groups.append(("strata:ckpt_tree_captures_total", "counter", "Captures by point",
                    [('point="%s"' % k, v) for k, v in sorted(tree["captures"].items())]))
     groups.append(("strata:ckpt_tree_images_total", "counter", "The pool's images, by what became of them",
-                   [('what="%s"' % k, v) for k, v in sorted(tree["pool"].items()) if k in ("made", "grown", "evicted", "gone", "refused", "failed", "declined")]))
+                   [('what="%s"' % k, v) for k, v in sorted(tree["pool"].items()) if k in ("made", "grown", "evicted", "covered", "gone", "refused", "failed", "declined")]))
     groups.append(("strata:ckpt_tree_capture_step_seconds_total", "counter", "The captures' time by step",
                    [('step="%s"' % k, tree["capture_ms"][k] / 1e3) for k in ("sync", "state", "kv", "image")]))
     arena = tree["arena"] or {}

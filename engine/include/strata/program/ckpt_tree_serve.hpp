@@ -29,6 +29,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -54,7 +55,10 @@ using Clock = std::chrono::steady_clock;
 /// `written back in the background`) and the startup line's `images` clause.  5: the one `--ckpt` flag (the startup
 /// line names the tree's, the images' and the state ring's budgets and echoes the flag; the role words are compiled
 /// in and the line no longer names the environment variables).
-inline constexpr int kLogFormat = 5;
+/// 6: the structure dump is v2 — a vertex's record carries the state ring's tag its state holds (the webui lights the
+/// ring's holders), and the line ends with the pool's mirrors (`img m`, a mirror each `tip mib` in the dump's own
+/// numbering, so the webui ties a shelf slice to the path it holds).
+inline constexpr int kLogFormat = 6;
 
 /// What a mount's K/V copy came to
 enum class Restore { ok, invalid, transfer_failed };
@@ -156,6 +160,10 @@ struct Pool {
     /// a failure said no (`why`)
     std::function<void*(int64_t cells, std::string& why)> alloc;
     std::function<void(void* image)> free;
+    /// What the card can still give an image now, by the card's own rule (free less what stays free for the engine's
+    /// work; negative when already short of that floor).  Empty or nullopt: not said, and the pool goes by its budget
+    /// alone
+    std::function<std::optional<int64_t>()> room;
     /// The session's cells [from, upto) into the image (the device is idle: the caller synchronized it)
     std::function<bool(void* image, strata::core::SessionState& ss, const strata::core::QsaState* draft, int64_t from,
                        int64_t upto, std::string& why)> put;
@@ -347,6 +355,7 @@ public:
         int64_t hit_cells = 0;    ///< the cells they took
         uint64_t made = 0, grown = 0, evicted = 0, staged = 0;   ///< images made and grown, let go; branches handed to the write-back
         uint64_t declined = 0;   ///< branches the write-back would not take (copied out as before; a line says why)
+        uint64_t covered = 0;    ///< images that went because the image made for their path next holds all of them
         size_t images = 0;        ///< images in the pool now
         size_t image_bytes = 0;   ///< what they hold
         bool writeback_failed = false;
@@ -741,7 +750,12 @@ public:
     /// The tree's shape for the webui (§12.6 step 3): one `structure` line after the tree changed - a capture (its
     /// skips too: pruning may have gone), a request's arrival, a flush.  terminal/serve/ckpt_tree_metrics.py keeps the
     /// latest as /metrics' conversation_cache.tree.structure.
-    void dump() { log_(std::string("strata serve: ckpt tree: ") + tree_.structure_dump() + "\n"); }
+    void dump() {
+        std::vector<std::pair<const CkptVertex*, int64_t>> imgs;   // (a tip the tree let go of is -1 until it is swept)
+        for (const std::unique_ptr<Image>& p : images_)
+            imgs.emplace_back(tip_is(p.get()) ? p->tip : nullptr, (int64_t) (p->bytes >> 20));
+        log_(std::string("strata serve: ckpt tree: ") + tree_.structure_dump(imgs) + "\n");
+    }
 
     // ---- --batch (§16): every slot's request has a context of its own
     //
@@ -932,35 +946,94 @@ private:
             ++pool_evicted_;
         }
     }
-    /// An image with room for `cells` cells.  The images whose tip the tree let go of go first; then, while the budget
-    /// leaves no room, the least recently used ones that are neither `keep` nor `replaced` (whose bytes this one takes
-    /// the place of).  Null: the budget or the card has no room (a line says so)
-    Image* image_alloc(int64_t cells, const Image* keep, const Image* replaced) {
+    /// Whether the image made for the path through `path` holds `im` whole: `im`'s tip is `path` or above it on its
+    /// path, so what `im` holds is the same cells, up to less
+    bool held_whole(const Image* im, const CkptVertex* path) const {
+        return path != nullptr && tip_is(im) && on_path(im->tip, path);
+    }
+    /// An image the image made for the path through `path` holds whole goes: none stays in the pool beside the one
+    /// that holds all of it (nothing comes back through the shorter one that the longer one does not hold).  A path
+    /// has two when a growth was refused and the path went on from the host tree: the capture or the mount after it
+    /// has a parent the old tip is above, and the image made there is the path's from the root
+    void image_covered_go(Image* im, const CkptVertex* path) {
+        log_(format("strata serve: ckpt tree: the pool lets an image go: the path up to %lld (%lld MiB): the image made for the "
+                    "path up to %lld holds all of it\n",
+                    (long long) im->tip_pos, (long long) (im->bytes >> 20), (long long) path->pos));
+        image_drop(im);
+        ++pool_covered_;
+    }
+    /// An image with room for `cells` cells.  The images whose tip the tree let go of go first (that is taking dead
+    /// room back, whatever their size).  Then the pool's rule (§22): a new image takes the place only of images
+    /// STRICTLY smaller than itself, the smallest first - so an image in the pool is never let go for one of its own
+    /// size (two paths of a size would trade the pool back and forth, and neither would ever be found) nor for a
+    /// smaller one; and when the smaller ones all together would not make room, none goes: this one is done without
+    /// (a line says so) and the path takes the host tree.  `replaced` (a growth's old image, whose place the new one
+    /// takes) is of no account either way.  `path`: the path the new image is for (its tip is `path` or below it).
+    /// The images it holds whole (held_whole) are, among the smaller ones, the first to give room - once the rule
+    /// said this one is made, their room is its whatever their size - and once it is made, those that stayed go
+    /// (image_covered_go); while the rule says none goes, they stay as any other.  The card's side is in the rule too
+    /// when the host says it (Pool::room): the shortfall is the budget's or the card's (including any deficit below
+    /// the card's floor), whichever is more - no image is let go for one the card would refuse.  Null: the budget or
+    /// the card has no room
+    Image* image_alloc(int64_t cells, const Image* replaced, const CkptVertex* path = nullptr) {
         image_sweep();
         const size_t need = pool_.bytes(cells);
-        if (need > (size_t) cfg_.image_bytes) {
+        const size_t budget = (size_t) cfg_.image_bytes;
+        size_t have = 0, smaller = 0;   // what the pool holds, and what of it this one may take the place of
+        std::vector<Image*> eligible;
+        for (const std::unique_ptr<Image>& p : images_) {
+            if (p.get() == replaced) continue;
+            have += p->bytes;
+            if (p->bytes < need) {
+                smaller += p->bytes;
+                eligible.push_back(p.get());
+            }
+        }
+        if (need > budget) {
             log_(format("strata serve: ckpt tree: no image with room for %lld cells (%lld MiB): the pool's %lld MiB are taken\n",
-                        (long long) cells, (long long) (need >> 20), (long long) (cfg_.image_bytes >> 20)));
+                        (long long) cells, (long long) (need >> 20), (long long) (budget >> 20)));
             return nullptr;
         }
-        for (;;) {
-            size_t have = 0;
-            const Image* victim = nullptr;
-            for (const std::unique_ptr<Image>& p : images_) {
-                if (p.get() == replaced) continue;
-                have += p->bytes;
-                if (p.get() != keep && (victim == nullptr || p->used < victim->used)) victim = p.get();
+        // the card's side, asked before anything is let go (a negative room is a deficit below the card's floor: the
+        // room freed must clear that too; the card's room is no leave to hold over the budget)
+        const size_t budget_short = have + need > budget ? have + need - budget : 0;
+        const std::optional<int64_t> card = pool_.room ? pool_.room() : std::nullopt;
+        size_t card_short = 0;
+        if (card) {
+            if (*card < 0) {
+                const size_t deficit = (size_t) (-(*card + 1)) + 1;
+                card_short = deficit > std::numeric_limits<size_t>::max() - need ? std::numeric_limits<size_t>::max() : need + deficit;
+            } else if (need > (size_t) *card) {
+                card_short = need - (size_t) *card;
             }
-            if (have + need <= (size_t) cfg_.image_bytes) break;
-            if (victim == nullptr) {
-                log_(format("strata serve: ckpt tree: no image with room for %lld cells (%lld MiB): the pool's %lld MiB are taken\n",
-                            (long long) cells, (long long) (need >> 20), (long long) (cfg_.image_bytes >> 20)));
-                return nullptr;
+        }
+        const size_t shortfall = std::max(budget_short, card_short);
+        // the rule, decided before anything is let go: the smaller images together make room, or none of them goes
+        if (smaller < shortfall) {
+            const std::string card_says = card && card_short > budget_short ?
+                format(" (the card has %lld MiB more to give)", (long long) (std::max<int64_t>(0, *card) >> 20)) : std::string();
+            log_(format("strata serve: ckpt tree: no image with room for %lld cells (%lld MiB): the pool keeps its larger images: "
+                        "%lld MiB of smaller ones would not make room%s\n",
+                        (long long) cells, (long long) (need >> 20), (long long) (smaller >> 20), card_says.c_str()));
+            return nullptr;
+        }
+        const auto covered = [this, path](const Image* p) { return held_whole(p, path); };
+        std::stable_sort(eligible.begin(), eligible.end(),
+                         [&covered](const Image* a, const Image* b) {
+                             const bool ca = covered(a), cb = covered(b);
+                             return ca != cb ? ca : a->bytes != b->bytes ? a->bytes < b->bytes : a->used < b->used;
+                         });
+        size_t freed = 0;
+        for (Image* victim : eligible) {
+            if (freed >= shortfall) break;
+            freed += victim->bytes;
+            if (covered(victim)) image_covered_go(victim, path);
+            else {
+                log_(format("strata serve: ckpt tree: the pool lets an image go: the path up to %lld (%lld MiB), for a larger one\n",
+                            (long long) victim->tip_pos, (long long) (victim->bytes >> 20)));
+                image_drop(victim);
+                ++pool_evicted_;
             }
-            log_(format("strata serve: ckpt tree: the pool lets an image go: the path up to %lld (%lld MiB), the least recently "
-                        "used\n", (long long) victim->tip_pos, (long long) (victim->bytes >> 20)));
-            image_drop(const_cast<Image*>(victim));
-            ++pool_evicted_;
         }
         std::string why;
         void* handle = pool_.alloc(cells, why);
@@ -975,6 +1048,11 @@ private:
         im->cells = cells;
         im->bytes = need;
         im->used = ++clock_;
+        for (size_t i = 0; i < images_.size();) {   // (the images it holds whole that did not go for room)
+            Image* const p = images_[i].get();
+            if (p == im || !covered(p)) { ++i; continue; }
+            image_covered_go(p, path);
+        }
         return im;
     }
     /// The main context's image, holding [0, parent->pos) of the session and with room for `pos`: the one bound at the
@@ -995,7 +1073,7 @@ private:
                 }
         }
         if (cur_ == nullptr) {
-            Image* im = image_alloc(image_room(pos), nullptr, nullptr);
+            Image* im = image_alloc(image_room(pos), nullptr, parent);
             if (im == nullptr) return nullptr;
             std::string why;
             if (parent->pos > 0 && !pool_.put(im->handle, *main_.ss, main_.draft, 0, parent->pos, why)) {
@@ -1016,7 +1094,7 @@ private:
         if (pos <= cur_->cells) return cur_;
         // the path outgrew its image: a bigger one, filled with what the session holds to the parent
         Image* const old = cur_;
-        Image* const bigger = image_alloc(image_room(pos), old, old);
+        Image* const bigger = image_alloc(image_room(pos), old);
         if (bigger == nullptr) return nullptr;
         std::string why;
         if (parent->pos > 0 && !pool_.put(bigger->handle, *main_.ss, main_.draft, 0, parent->pos, why)) {
@@ -1046,7 +1124,7 @@ private:
         }
         cur_ = nullptr;
         if (resume < cfg_.image_min_cells) return nullptr;   // (a short path: its image comes when a capture is further in)
-        Image* im = image_alloc(image_room(resume), nullptr, nullptr);
+        Image* im = image_alloc(image_room(resume), nullptr, node);
         if (im == nullptr) return nullptr;
         std::string why;
         if (!pool_.put(im->handle, *main_.ss, main_.draft, 0, resume, why)) {
@@ -1071,7 +1149,8 @@ private:
     bool live_path_ = false;   ///< the request goes on from the session's end
     bool flush_failed_ = false;
     uint64_t clock_ = 0, arena_tick_ = 0;
-    uint64_t pool_hits_ = 0, pool_made_ = 0, pool_grown_ = 0, pool_evicted_ = 0, pool_staged_ = 0, pool_declined_ = 0;
+    uint64_t pool_hits_ = 0, pool_made_ = 0, pool_grown_ = 0, pool_evicted_ = 0, pool_covered_ = 0, pool_staged_ = 0,
+             pool_declined_ = 0;
     int64_t pool_hit_cells_ = 0;
 
     Config cfg_;
@@ -1093,6 +1172,7 @@ inline CkptServe::PoolFigures CkptServe::pool_figures() const {
     f.made = pool_made_;
     f.grown = pool_grown_;
     f.evicted = pool_evicted_;
+    f.covered = pool_covered_;
     f.staged = pool_staged_;
     f.declined = pool_declined_;
     f.writeback_failed = flush_failed_;

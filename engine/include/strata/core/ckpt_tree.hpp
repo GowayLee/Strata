@@ -182,13 +182,17 @@ public:
     };
     Stats stats() const;
 
-    /// One log line's body for the webui (§12.6 step 3): `structure v1 now <epoch> rate <r> tip <id> n <k>` followed
-    /// by k records `id par point pos flags bytes idle` — every vertex but the tree's own root, in DFS pre-order, with
-    /// its parent's id (-1: the tree's own root), its capture point, its position, its flags (bit 0: the state is
-    /// there), its K/V's bytes, and how long the path through it has been idle. The epoch anchors `now` to wall time.
-    /// Between `tip` and `n`, when a batch slot holds a conversation (set_others), an `others <id>,<id>,...` field:
-    /// those tips in the same numbering, so the webui lights their paths as live too — they are never pruned through.
-    std::string structure_dump() const;
+    /// One log line's body for the webui (§12.6 step 3): `structure v2 now <epoch> rate <r> tip <id> n <k>` followed
+    /// by k records `id par point pos flags bytes idle ring_tag` — every vertex but the tree's own root, in DFS
+    /// pre-order, with its parent's id (-1: the tree's own root), its capture point, its position, its flags (bit 0:
+    /// the state is there), its K/V's bytes, how long the path through it has been idle, and the state ring's tag its
+    /// state holds in VRAM (0: the state is in host RAM alone; the webui lights the ring's holders by it). The epoch
+    /// anchors `now` to wall time. Between `tip` and `n`, when a batch slot holds a conversation (set_others), an
+    /// `others <id>,<id>,...` field: those tips in the same numbering, so the webui lights their paths as live too —
+    /// they are never pruned through. After the records, the pool's mirrors: `img m` and, a mirror each, `tip mib` —
+    /// the tip in this line's own numbering, so the webui ties a shelf slice to the path it holds (-1 when the tip the
+    /// tree let go of is still waiting to be swept), and the mirror's size.
+    std::string structure_dump(const std::vector<std::pair<const CkptVertex*, int64_t>>& images = {}) const;
 
     /// The child of `parent` at `pos` whose tokens hash to `path_hash` and that was read with the same pictures below
     /// `pos` (`img_sig`, ckpt_img_sig) and the same steering (the control vector, the loop mode: each changes every
@@ -416,7 +420,7 @@ inline CkptTree::Stats CkptTree::stats() const {
     return s;
 }
 
-inline std::string CkptTree::structure_dump() const {
+inline std::string CkptTree::structure_dump(const std::vector<std::pair<const CkptVertex*, int64_t>>& images) const {
     std::vector<const CkptVertex*> order;   // DFS pre-order: a vertex before its children, so a parent's id comes first
     std::unordered_map<const CkptVertex*, int64_t> id_of;
     std::function<void(const CkptVertex*)> visit = [&](const CkptVertex* v) {
@@ -427,7 +431,7 @@ inline std::string CkptTree::structure_dump() const {
     for (const auto& c : root_->children) visit(c.get());
     const double epoch = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
     std::ostringstream s;
-    s << "structure v1 now " << std::fixed << std::setprecision(3) << epoch << " rate " << read_rate_
+    s << "structure v2 now " << std::fixed << std::setprecision(3) << epoch << " rate " << read_rate_
       << " tip " << (tip_ != nullptr && id_of.count(tip_) ? id_of[tip_] : -1);
     if (!others_.empty()) {   // --batch: the slots' tips ride along, so the webui lights their paths as live too
         s << " others ";
@@ -440,8 +444,12 @@ inline std::string CkptTree::structure_dump() const {
     for (const CkptVertex* v : order) {
         s << " " << id_of[v] << " " << (v->parent != root_.get() ? id_of[v->parent] : -1) << " " << (int) v->point
           << " " << v->pos << " " << (v->has_state ? 1 : 0) << " "
-          << (v->kv ? (int64_t) v->kv->bytes() : 0) << " " << std::chrono::duration<double>(t - v->used).count();
+          << (v->kv ? (int64_t) v->kv->bytes() : 0) << " " << std::chrono::duration<double>(t - v->used).count()
+          << " " << (v->has_state ? v->state.dev_tag : 0);
     }
+    s << " img " << images.size();
+    for (const auto& [tip, mib] : images)
+        s << " " << (tip != nullptr && id_of.count(tip) ? id_of[tip] : -1) << " " << mib;
     return s.str();
 }
 
