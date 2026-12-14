@@ -98,60 +98,40 @@ ok(byId("cct-mem-host").dataset.tone === (memPct >= 90 ? "warn" : ""), "the memo
   byId("cct-mem-host").dataset.tone);
 ok(byId("cct-mem-host-val").textContent === `${cctAmt(t1.bytes)} / ${cctAmt(t1.budget_mib * 1048576)}`, "the host tree's memory line",
   byId("cct-mem-host-val").textContent);
-{   // 12-12: memory in its two tiers — what sits on the card (the image pool) over the host tree
-  const pl = t1.pool_live, poolBudget = (t1.images_mib || 0) * 1048576;
-  const cardPct = pl ? Math.min(100, (100 * pl.mib * 1048576) / poolBudget) : 0;
-  ok(byId("cct-mem-card-bar").style.width === `${cardPct}%`, "the card's memory bar", byId("cct-mem-card-bar").style.width);
-  ok(byId("cct-mem-card-val").textContent === (pl ? `${cctAmt(pl.mib * 1048576)} / ${cctAmt(poolBudget)}` : cctAmt(poolBudget)),
-    "the card's memory line", byId("cct-mem-card-val").textContent);
-  ok(byId("cct-ring-n").textContent === `${t1.ring_slots} slots`, "the state ring's slots", byId("cct-ring-n").textContent);
-  ok(byId("cct-wb-n").textContent === `${t1.staged} staged`, "the write-back's staged count", byId("cct-wb-n").textContent);
-}
+ok(byId("cct-ring-n").textContent === `${t1.ring_slots} slots`, "the state ring's slots", byId("cct-ring-n").textContent);
+ok(!/cct-wb-cell|cct-mem-card/.test(els["cc-tree"].innerHTML), "no write-back cell, no card memory line: the pool went",
+  els["cc-tree"].innerHTML.length);
+ok(byId("cct-mem-host").dataset.tip.includes("host RAM"), "the memory's one tier is the host tree's");
 const cap = t1.captures;
 ok(byId("cct-cap-sum").textContent === String(cap.root + cap.prompt_end + cap.generation_end + cap.stopped), "the captures' count",
   byId("cct-cap-sum").textContent);
 ok(byId("cct-mnt-sum").textContent === String(t1.mounts.session_end + t1.mounts.node + t1.mounts.nothing), "the mounts' count",
   byId("cct-mnt-sum").textContent);
-ok(byId("cct-mnt-img").textContent === `${t1.mounts_image} · ${cctM(t1.image_tokens)}`, "the mounts and K/V taken from an image",
-  byId("cct-mnt-img").textContent);
+ok(!/cct-mnt-img|cct-mnt-split|cct-step-image/.test(els["cc-tree"].innerHTML), "no image route, no K/V source split, no image step: the pool went");
 ok(byId("cct-mnt-host").textContent === `${t1.mounts_kv} · ${cctM(t1.kv_tokens_moved)}`, "the mounts and K/V taken from the host tree",
   byId("cct-mnt-host").textContent);
 ok(/ms$/.test(byId("cct-mnt-last").textContent) && /ms$/.test(byId("cct-mnt-max").textContent), "the mount times");
-{   // 12-12: the staging area, drawn — the band above the canvas (the state ring's row, the mirror pool's row), the K/V
-    // split under the mounts, the captures' steps. A v1 dump (the fixture's) carries no
-    // mirrors and no ring tags, so the pool's row carries the empty note and the ring's row a free chip a slot;
-    // the v2 case is asserted below.
-  const pl = t1.pool_live;
-  const poolBudget = (t1.images_mib || 0) * 1048576;
-  ok(byId("cct-vram-band").hidden === false, "the staging band shows while the engine has images or a ring");
-  ok(byId("cct-seam").hidden === false, "the cross-tier seam strip shows alongside the VRAM band");
+{   // the state ring, drawn: the band above the canvas, the captures' steps. The fixture's dump carries no ring tags
+  // (the engine's test has no ring), so the ring's row is a free chip a slot.
+  ok(byId("cct-vram-band").hidden === false, "the band shows while the engine has a ring");
+  ok(byId("cct-seam").hidden === false, "the cross-tier seam strip shows alongside the band");
   ok(byId("cct-vram-ring").hidden === false && byId("cct-vram-ring").dataset.tipTitle === "State ring", "the state ring's row shows, hover explains");
-  ok(byId("cct-ring-row").hidden === false && byId("cct-pool-row").hidden === false, "both rows of the shelf show");
-  const poolHtml = byId("cct-vram-pool").innerHTML, ringHtml = byId("cct-vram-ring").innerHTML;
-  ok(poolHtml.includes("cct-items-empty") && !poolHtml.includes('class="cct-item '), "a v1 dump's empty pool: the empty note, no chips", poolHtml.slice(0, 60));
-  ok(!ringHtml.includes("data-id=") && (ringHtml.match(/is-free/g) || []).length === t1.ring_slots, "a v1 dump's ring: no holder, a free chip a slot", ringHtml.slice(0, 80));
+  ok(!/cct-pool-row|cct-vram-pool/.test(byId("cct-vram-band").innerHTML), "no mirror pool row: the pool went");
+  const ringHtml = byId("cct-vram-ring").innerHTML;
+  ok(!ringHtml.includes("data-id=") && (ringHtml.match(/is-free/g) || []).length === t1.ring_slots, "no holder: a free chip a slot", ringHtml.slice(0, 80));
   ok(byId("cct-ring-val").textContent === `0 / ${t1.ring_slots}`, "the ring's amount counts holders over slots", byId("cct-ring-val").textContent);
-  ok(byId("cct-pool-val").textContent === (pl ? `${cctAmt(pl.mib * 1048576)} / ${cctAmt(poolBudget)}` : cctAmt(poolBudget)),
-    "the pool's amounts", byId("cct-pool-val").textContent);
-  const cm = t1.capture_ms, cmSum = cm.sync + cm.state + cm.kv + cm.image;
-  const stepShare = (v) => `${cmSum ? Math.min(100, (100 * v) / cmSum) : 0}%`;
-  ok(byId("cct-step-state").style.width === stepShare(cm.state) && byId("cct-step-image").style.width === stepShare(cm.image),
-    "the captures' steps bar carries the state and the image shares");
-  // each route's share of the tokens, as the card takes it: of the whole, for the route's own tokens (not the other
-  // route's share taken from 100 - the two agree on paper and not in the last floating-place, as 116660 of 119392 showed)
-  const allTok = (t1.image_tokens || 0) + (t1.kv_tokens_moved || 0);
-  const routeShare = (v) => (allTok ? Math.min(100, (100 * v) / allTok) : 0);
-  const imgPct = routeShare(t1.image_tokens);
-  ok(byId("cct-kv-img-bar").style.width === `${imgPct}%` && byId("cct-kv-host-bar").style.width === `${routeShare(t1.kv_tokens_moved)}%`,
-    "the mounts' K/V split: the image's share of the two routes", `${imgPct}%`);
+  const cm = t1.capture_ms, cmSum = cm.sync + cm.state + cm.kv;
+  ok(cm.image === undefined || cm.image === 0, "no image step in the captures' times");
+  ok(byId("cct-step-state").style.width === `${cmSum ? Math.min(100, (100 * cm.state) / cmSum) : 0}%`,
+    "the captures' steps bar carries the state's share");
 }
 const extra = byId("cct-extra");
 ok(extra.hidden === false && extra.dataset.tone === "danger", "the engine's lines have skips, failures and differences: the extra line says so, in red",
   extra.textContent);
-for (const note of ["2 by budget · 3 other — last: ", "2 read-back differences", "2 mount failures", "1 reads after a stopped prefill"])
+for (const note of ["2 by budget · 2 other — last: ", "2 read-back differences", "2 mount failures", "1 reads after a stopped prefill"])
   ok(extra.textContent.includes(note), "the extra line has: " + note);
 const quiet = clone(c0);
-Object.assign(quiet.tree, {skipped: 0, skipped_by: {}, differs: 0, mount_failures: 0, stopped_reads: 0, writeback_failed: 0});
+Object.assign(quiet.tree, {skipped: 0, skipped_by: {}, differs: 0, mount_failures: 0, stopped_reads: 0});
 renderConv(quiet, reqs);
 ok(extra.hidden === true && !("tone" in extra.dataset), "nothing unusual: no extra line, no tone");
 const newer = clone(c0);
@@ -187,48 +167,28 @@ ok((shell.match(/class="cct-key"/g) || []).length === 4, "four letters: R, P, G,
 ok((shell.match(/cct-key--dot/g) || []).length === 3, "the mounts' three kinds");
 ok(/Recent requests/.test(shell) && /Where checkpoints are parked/.test(shell) && /Where resumes happen/.test(shell), "the columns' titles");
 ok(/data-tip=/.test(shell), "a hover explains a row and a cell");
-{   // a v2 dump: the pool's mirrors cover the whole root→tip path with a blue sheath (matching image_for's on_path),
-    // the ring's holders draw their top-right dot, and animated edge flow runs only on fresh event deltas — never
-    // forever on a cold load just because cumulative staged > 0.
-  const v2 = clone(c0);
-  v2.tree.structure.images = [{tip: 4, mib: 700}];
-  v2.tree.structure.nodes.forEach((n) => { n.tag = n.id === 4 ? 7 : 0; });
-  v2.tree.staged = 3;
-  renderConv(v2, reqs);
+{   // a dump with ring tags: the holders draw their top-right dot; animated edge flow runs only on fresh event
+  // deltas — never forever on a cold load.
+  const tagged = clone(c0);
+  tagged.tree.structure.nodes.forEach((n) => { n.tag = n.id === 4 ? 7 : 0; });
+  renderConv(tagged, reqs);
   const v2html = canvasEl.innerHTML;
   const flowLayer = host.querySelector(".cct-flow-layer");
-  ok((v2html.match(/class="cct-sheath"/g) || []).length >= 2, "a mirror sheaths the whole root→tip path on the tree");
-  ok((v2html.match(/class="cct-sheath-cap"/g) || []).length >= 3, "every drawn vertex along the mirrored path wears its sheath cap");
+  ok(!/cct-sheath/.test(v2html), "no mirror sheath on the tree: the pool went");
   ok((v2html.match(/cct-ringdot/g) || []).length === 1, "a ring holder draws its dot on the tree");
   ok(flowLayer.innerHTML === "", "no stale flow animation without a fresh event delta (honest idle)");
-  const poolHtml = byId("cct-vram-pool").innerHTML, ringHtml = byId("cct-vram-ring").innerHTML;
-  const tip4 = t1.structure.nodes.find((n) => n.id === 4);
-  ok((poolHtml.match(/class="cct-item is-pool"/g) || []).length === 1 && poolHtml.includes('data-id="4"') && poolHtml.includes(vm.runInContext("cctK", ctx)(tip4.pos)),
-    "the shelf has the mirror's chip, tied to its tip, at its position", poolHtml.slice(0, 140));
-  ok(poolHtml.includes(">700 MB<"), "the mirror's chip says its size, trimmed", poolHtml.slice(0, 140));
-  ok(ringHtml.includes('class="cct-item is-ring" data-id="4"') && (ringHtml.match(/is-free/g) || []).length === v2.tree.ring_slots - 1,
+  const ringHtml = byId("cct-vram-ring").innerHTML;
+  ok(ringHtml.includes('class="cct-item is-ring" data-id="4"') && (ringHtml.match(/is-free/g) || []).length === tagged.tree.ring_slots - 1,
     "the ring's row has the holder's chip and a free chip a free slot", ringHtml.slice(0, 140));
-  ok(byId("cct-ring-val").textContent === `1 / ${v2.tree.ring_slots}`, "the ring's amount counts its holder", byId("cct-ring-val").textContent);
+  ok(byId("cct-ring-val").textContent === `1 / ${tagged.tree.ring_slots}`, "the ring's amount counts its holder", byId("cct-ring-val").textContent);
   // fresh deltas drive the seam strip & honest transient edge flow
-  const v2Staged = clone(v2);
-  v2Staged.tree.staged = 4;
-  renderConv(v2Staged, reqs);
-  ok(flowLayer.innerHTML.includes("cct-flow is-down") && byId("cct-seam-dir").textContent === "↓ VRAM → RAM",
-    "a new staged capture triggers the downward write-back flow and seam direction", byId("cct-seam-dir").textContent);
-  const v2Img = clone(v2Staged);
-  v2Img.tree.mounts_image = (v2Img.tree.mounts_image || 0) + 1;
-  renderConv(v2Img, reqs);
-  ok(flowLayer.innerHTML.includes("cct-flow is-up-blue") && byId("cct-seam-dir").textContent === "↗ VRAM → GPU",
-    "a new mirror mount triggers the blue upward D2D flow", byId("cct-seam-dir").textContent);
-  const v2Host = clone(v2Img);
-  v2Host.tree.mounts_kv = (v2Host.tree.mounts_kv || 0) + 1;
-  renderConv(v2Host, reqs);
+  const hostMount = clone(tagged);
+  hostMount.tree.mounts_kv = (hostMount.tree.mounts_kv || 0) + 1;
+  renderConv(hostMount, reqs);
   ok(flowLayer.innerHTML.includes("cct-flow is-up-warn") && byId("cct-seam-dir").textContent === "↑ RAM → GPU",
     "a new host-tree mount triggers the amber upward PCIe flow", byId("cct-seam-dir").textContent);
-  const quietBand = clone(c0);
-  renderConv(quietBand, reqs);                     // (and with the plain v1 state: no marks on the tree)
-  ok(!/cct-sheath/.test(canvasEl.innerHTML) && !/cct-ringdot/.test(canvasEl.innerHTML),
-    "a v1 dump draws none of the staging marks");
+  renderConv(clone(c0), reqs);                     // (and with the untagged dump: no ring dot)
+  ok(!/cct-ringdot/.test(canvasEl.innerHTML), "a dump without ring tags draws no ring dot");
   // the ring holds ring_slots states; the dump's tag is a capture counter the engine never clears when a slot is
   // reused — so only the newest ring_slots tagged vertices wear the dot, however many the dump tags: an older
   // tagged vertex's state sits in host RAM now, and dotting it would promise a D2D mount the engine cannot give

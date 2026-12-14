@@ -189,10 +189,8 @@ public:
     /// state holds in VRAM (0: the state is in host RAM alone; the webui lights the ring's holders by it). The epoch
     /// anchors `now` to wall time. Between `tip` and `n`, when a batch slot holds a conversation (set_others), an
     /// `others <id>,<id>,...` field: those tips in the same numbering, so the webui lights their paths as live too —
-    /// they are never pruned through. After the records, the pool's mirrors: `img m` and, a mirror each, `tip mib` —
-    /// the tip in this line's own numbering, so the webui ties a shelf slice to the path it holds (-1 when the tip the
-    /// tree let go of is still waiting to be swept), and the mirror's size.
-    std::string structure_dump(const std::vector<std::pair<const CkptVertex*, int64_t>>& images = {}) const;
+    /// they are never pruned through.
+    std::string structure_dump() const;
 
     /// The child of `parent` at `pos` whose tokens hash to `path_hash` and that was read with the same pictures below
     /// `pos` (`img_sig`, ckpt_img_sig) and the same steering (the control vector, the loop mode: each changes every
@@ -263,19 +261,8 @@ public:
     /// Every vertex and node goes (#879: the non-finite logits may sit in any of them)
     void clear_all();
 
-    /// Whether `v` is a vertex of the tree.  False for one that a pruning or a flush let go of: its address is compared
-    /// here, never read (what kept it - an image of the path, the serve module - lets go of it in its turn).
-    bool holds(const CkptVertex* v) const {
-        return v != nullptr && std::find(verts_.begin(), verts_.end(), v) != verts_.end();
-    }
-    /// Runs right before a pruning or a flush releases a branch's K/V: a branch whose bytes are still on their way
-    /// into the host tree (the serve module's write-back) is waited for there, and nothing frees them under the write.
-    void set_before_kv_free(std::function<void()> before_kv_free) { before_kv_free_ = std::move(before_kv_free); }
-
 private:
     Time now() const { return fake_now_ ? now_ : std::chrono::steady_clock::now(); }
-    /// A branch's K/V is about to be released
-    void kv_goes() { if (before_kv_free_) before_kv_free_(); }
     void touch(CkptVertex* v) {
         const Time t = now();
         for (CkptVertex* a = v; a != nullptr; a = a->parent) a->used = t;
@@ -298,7 +285,6 @@ private:
     int64_t used_ = 0;
     double read_rate_ = 4500.0;
     Drop drop_;
-    std::function<void()> before_kv_free_;
     Time now_{};
     bool fake_now_ = false;
 };
@@ -420,7 +406,7 @@ inline CkptTree::Stats CkptTree::stats() const {
     return s;
 }
 
-inline std::string CkptTree::structure_dump(const std::vector<std::pair<const CkptVertex*, int64_t>>& images) const {
+inline std::string CkptTree::structure_dump() const {
     std::vector<const CkptVertex*> order;   // DFS pre-order: a vertex before its children, so a parent's id comes first
     std::unordered_map<const CkptVertex*, int64_t> id_of;
     std::function<void(const CkptVertex*)> visit = [&](const CkptVertex* v) {
@@ -447,9 +433,6 @@ inline std::string CkptTree::structure_dump(const std::vector<std::pair<const Ck
           << (v->kv ? (int64_t) v->kv->bytes() : 0) << " " << std::chrono::duration<double>(t - v->used).count()
           << " " << (v->has_state ? v->state.dev_tag : 0);
     }
-    s << " img " << images.size();
-    for (const auto& [tip, mib] : images)
-        s << " " << (tip != nullptr && id_of.count(tip) ? id_of[tip] : -1) << " " << mib;
     return s.str();
 }
 
@@ -519,8 +502,6 @@ inline int64_t CkptTree::prune(CkptVertex* leaf, CkptVertex* stop) {
     int64_t freed = 0;
     std::vector<CkptVertex*> gone;
     for (CkptVertex* a = leaf; a != nullptr && a != stop && a->parent != nullptr; a = a->parent) gone.push_back(a);
-    for (CkptVertex* a : gone)
-        if (a->kv != nullptr) { kv_goes(); break; }   // (the branches are released below: what writes them has landed)
     for (CkptVertex* a : gone) {
         if (a->has_state) freed += (int64_t) a->state.bytes();
         clear(a);
@@ -535,8 +516,6 @@ inline int64_t CkptTree::prune(CkptVertex* leaf, CkptVertex* stop) {
 }
 
 inline void CkptTree::clear_all() {
-    for (CkptVertex* v : verts_)
-        if (v->kv != nullptr) { kv_goes(); break; }
     for (CkptVertex* v : verts_) {
         clear(v);
         if (v->kv) { used_ -= (int64_t) v->kv->bytes(); v->kv.reset(); }

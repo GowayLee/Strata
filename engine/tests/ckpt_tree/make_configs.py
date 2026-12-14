@@ -3,7 +3,7 @@
 `strata launch` wrote): the model, the pack and the engine flags come from it, and only what the tests vary is changed
 here.  Running this again writes the same files.
 
-The engine's flag is --ckpt HOST[:IMAGES[:RING]] (0, or absent: the tree is off, and the conversation cache is the
+The engine's flag is --ckpt HOST[:RING] (0, or absent: the tree is off, and the conversation cache is the
 upstream one).
 A config with the tree carries that flag and neither --prompt-cache nor --conversation-cache-mib: the tree does not read
 them.  A config without it keeps what the base has.
@@ -136,7 +136,7 @@ def main():
 
     def tree(c, mib=None, spec=None):
         """The tree on (`--ckpt`; the upstream cache's flags are not read and not written).  `spec`: the whole flag
-        (HOST:IMAGES:RING), for the configs that ask for images or a state ring."""
+        (HOST:RING), for the configs that ask for a state ring."""
         c = edit(c, lambda args: set_flag(drop_flag(drop_flag(args, PARK), CHAIN), TREE, mib or budget))
         if spec is not None:
             c = edit(c, lambda args: set_flag(args, TREE, spec))
@@ -164,8 +164,7 @@ def main():
     write("xcore", exact(core))
     write("cold", edit(core, lambda args: set_flag(args, CHAIN, 0)))
     write("small", tree(base, 400))
-    write("ring", tree(base, spec="%d:0:6" % budget))          # the state ring through the flag, no images
-    write("stage", tree(base, spec="%d:4480:6" % budget))      # the production's whole shape: images and the ring
+    write("ring", tree(base, spec="%d:6" % budget))            # the state ring through the flag
     write("batch", edit(test, lambda args: set_flag(args, "--batch", a.batch)))
     write("xbatch", exact(edit(test, lambda args: set_flag(args, "--batch", a.batch))))
     write("sbatch", tree(edit(base, lambda args: set_flag(args, "--batch", a.batch)), 400))

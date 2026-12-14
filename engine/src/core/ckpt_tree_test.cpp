@@ -730,8 +730,8 @@ void point_codes() {
     };
     check(root && p && a && g && code_at(30) == 0 && code_at(32) == 1 && code_at(33) == 3 && code_at(40) == 2,
           "codes: the dump carries each capture's code");
-    bool within = f.size() == 10 + 8 * 4 + 2;             // the records, then `img 0`
-    for (size_t i = 10; i + 7 < f.size() && f[i] != "img"; i += 8)
+    bool within = f.size() == 10 + 8 * 4;                 // the records
+    for (size_t i = 10; i + 7 < f.size(); i += 8)
         within = within && std::atoll(f[i + 2].c_str()) >= 0 && std::atoll(f[i + 2].c_str()) <= 3;
     check(within, "codes: four records, none of a kind the tree no longer captures (" + std::to_string(f.size()) + ")");
 }
@@ -865,69 +865,11 @@ void clearing() {
     check(s.tree.open(s.tree.root(), 0, 1) == nullptr, "clearing: no vertex at the tree root's own position");
 }
 
-// The serve module's write-back (the design document's §18.9) fills a branch's host bytes off the request's path: the
-// tree says so before a pruning or a flush frees any K/V - while every branch is still there to be waited for - and
-// only when K/V goes; and `holds` tells an image of the pool whether the vertex it is bound to is still the tree's
-// (a pruned vertex's address is compared, never read)
-void before_kv_free() {
-    Sim s;
-    const Seq sys = run(0, 100);
-    s.set_clock(0);
-    s.request(cat(sys, user_msg(), header()));
-    CkptVertex* root = s.capture(CkptPoint::Root, 100);
-    Seq seq1 = s.end(4);                      // 112
-    CkptVertex* g1 = s.tree.tip();
-    s.set_clock(100);
-    Seq s2 = cat(sys, run(400, 20), header());
-    s.request(s2);
-    s.capture(CkptPoint::PromptEnd, 120);
-    s2 = s.end(4);                            // 128
-    CkptVertex* const leaf = s.tree.tip();    // S2's generation end, over S2's prompt end: a tail of two branches
-    CkptVertex* const p2 = s.node_at(leaf, 120);
-    s.set_clock(1800);
-    s.request(cat(seq1, run(112, 2), header()));   // back to the main conversation: S2 is idle 1700 s over 28 cells
-    check(s.tree.holds(root) && s.tree.holds(g1) && s.tree.holds(leaf) && s.tree.holds(p2) && !s.tree.holds(nullptr) &&
-              !s.tree.holds(reinterpret_cast<const CkptVertex*>(&s)),
-          "before the K/V goes: the tree's vertices are held, and neither null nor another object's address is");
-    int calls = 0;
-    std::vector<std::string> seen;   // per call: the bytes counted then, and whether the branches were still held
-    const auto held = [&](std::initializer_list<CkptVertex*> vs) {
-        std::string out;
-        for (const CkptVertex* v : vs) out += v != nullptr && v->kv != nullptr ? "1" : "0";
-        return out;
-    };
-    s.tree.set_before_kv_free([&] {
-        ++calls;
-        seen.push_back(std::to_string(s.tree.bytes()) + " " + held({root, g1, leaf, p2}));
-    });
-    const int64_t before = s.tree.bytes();
-    s.tree.set_budget(before - 1);            // one byte over: S2's tail goes
-    check(s.tree.make_room(1, nullptr, nullptr) && calls == 1 && seen == std::vector<std::string>{std::to_string(before) + " 1111"},
-          "before the K/V goes: one call for the one tail, and every branch is still the tree's when it comes");
-    check(!s.tree.holds(leaf) && !s.tree.holds(p2) && s.tree.holds(g1) && s.tree.holds(root) && s.tree.bytes() < before,
-          "before the K/V goes: the tail went after the call");
-    // a flush (#879): one call, the branches all held then
-    const int64_t rest = s.tree.bytes();
-    s.tree.clear_all();
-    check(calls == 2 && seen.back() == std::to_string(rest) + " 1100" && !s.tree.holds(root) && !s.tree.holds(g1) &&
-              s.tree.stats().vertices == 0 && s.tree.bytes() == 0,
-          "before the K/V goes: the flush says so once, with its branches held");
-    // no K/V to free, no call
-    s.tree.on_request(nullptr, true, false);
-    CkptVertex* const bare = s.tree.open(s.tree.root(), 20, ckpt_path_hash(kCkptHashSeed, sys.data(), 20));
-    s.tree.set_tip(bare);
-    s.tree.set_budget(0);
-    check(!s.tree.make_room(1, nullptr, nullptr) && calls == 2, "before the K/V goes: nothing with K/V to free, no call");
-    s.tree.clear_all();
-    check(calls == 2 && !s.tree.holds(bare), "before the K/V goes: a bare vertex's going is not said");
-    s.tree.set_before_kv_free(nullptr);
-}
-
 // §12.6 step 3's structure dump: the shape the webui draws
 void dumping() {
     Sim u;
     const std::string empty = u.tree.structure_dump();
-    check(empty.rfind("structure v2 now ", 0) == 0 && empty.find(" tip -1 n 0 img 0") != std::string::npos,
+    check(empty.rfind("structure v2 now ", 0) == 0 && empty.find(" tip -1 n 0") != std::string::npos,
           "dumping: an empty tree dumps its header and nothing else");
 
     Sim s;
@@ -950,20 +892,16 @@ void dumping() {
         std::string w;
         while (in >> w) f.push_back(w);
     }
-    size_t imgAt = f.size();
-    for (size_t i = 10; i + 7 < f.size() && f[i] != "img"; i += 8)
+    for (size_t i = 10; i + 7 < f.size(); i += 8)
         recs.push_back({std::atoll(f[i].c_str()), std::atoll(f[i + 1].c_str()), std::atoll(f[i + 2].c_str()),
                         std::atoll(f[i + 3].c_str()), std::atoll(f[i + 4].c_str()), std::atoll(f[i + 5].c_str()),
                         std::atof(f[i + 6].c_str()), std::atoll(f[i + 7].c_str())});
-    for (size_t i = 10; i < f.size(); ++i)
-        if (f[i] == "img") { imgAt = i; break; }
     const size_t n = f.size() >= 10 ? (size_t) std::atoll(f[9].c_str()) : 0;
     check(f.size() >= 10 && f[0] == "structure" && f[1] == "v2" && f[2] == "now" && f[4] == "rate" && f[6] == "tip" &&
               f[8] == "n",
           "dumping: the header's fields are in order");
-    check(imgAt < f.size() && f[imgAt] == "img" && f[imgAt + 1] == "0" && f.size() == imgAt + 2 &&
-              n == s.tree.stats().vertices,
-          "dumping: one record of 8 numbers per vertex and no mirrors on a plain tree (" + std::to_string(f.size()) +
+    check(f.size() == 10 + 8 * n && n == s.tree.stats().vertices,
+          "dumping: one record of 8 numbers per vertex, and nothing after them (" + std::to_string(f.size()) +
           " fields, " + std::to_string(n) +
           " vertices)");
     auto by_pos = [&](int64_t p) -> const Rec* {
@@ -1015,7 +953,6 @@ int main() {
     pictures();
     hashes();
     clearing();
-    before_kv_free();
     stopped_requests();
     dumping();
     std::printf("ckpt_tree_test: %d checks, %d failures\n", checks, failures);

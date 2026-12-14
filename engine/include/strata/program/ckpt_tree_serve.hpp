@@ -50,14 +50,11 @@ using strata::core::CkptVertex;
 using Clock = std::chrono::steady_clock;
 
 /// The format of the `ckpt tree:` lines (the startup line prints it).  3: the structure dump carries `others` — the
-/// batch slots' tips — between `tip` and `n` (format 2 did not; a reader of 2 counts those lines unclaimed).  4: the
-/// pool's lines (an image made, grown, let go; a mount's `from an image of the pool`; a capture's `image` time and
-/// `written back in the background`) and the startup line's `images` clause.  5: the one `--ckpt` flag (the startup
-/// line names the tree's, the images' and the state ring's budgets and echoes the flag; the role words are compiled
-/// in and the line no longer names the environment variables).
-/// 6: the structure dump is v2 — a vertex's record carries the state ring's tag its state holds (the webui lights the
-/// ring's holders), and the line ends with the pool's mirrors (`img m`, a mirror each `tip mib` in the dump's own
-/// numbering, so the webui ties a shelf slice to the path it holds).
+/// batch slots' tips — between `tip` and `n`.  4: the arena's lines and a capture's times by step.  5: the one `--ckpt`
+/// flag (the startup line names the budgets and echoes the flag; the role words are compiled in).  6: the structure dump
+/// is v2 — a vertex's record carries the state ring's tag its state holds (the webui lights the ring's holders).  An
+/// engine of formats 4 to 6 before 2026-12-14 also wrote of a pool of images on the card; the pool went (the design
+/// document's §26) and this is still 6: its reader reads the lines that are left.
 inline constexpr int kLogFormat = 6;
 
 /// What a mount's K/V copy came to
@@ -77,7 +74,7 @@ inline std::string refusal(bool layer_split, bool multi_gpu, bool mtp_without_ba
     return why;
 }
 
-/// `--ckpt HOST[:IMAGES[:RING]]` is the one flag (the engine parses it and fills the fields); everything else is
+/// `--ckpt HOST[:RING]` is the one flag (the engine parses it and fills the fields); everything else is
 /// compiled in.  One deployment, one template, one tokenizer: a knob for the role words or the read rate was only a
 /// way to configure them wrongly in silence.
 struct Config {
@@ -92,33 +89,27 @@ struct Config {
     std::vector<int64_t> tool_roles{13766};       ///< the template's `tool`
     std::vector<int64_t> user_roles{846};         ///< the template's `user`
     std::vector<int64_t> system_roles{8678, 33259};   ///< the template's `system` and `developer`
-    int64_t image_bytes = 0;                      ///< --ckpt's second number: the pool's budget in VRAM; 0: no images
-    int64_t image_min_cells = 16384;              ///< a path under this many cells gets no image (its branches are cheap to copy as they are)
-    int ring_slots = 0;                           ///< the state ring's slots as they are enabled (0: the ring is off); the line prints it
+    int ring_slots = 0;                           ///< --ckpt's second number: the state ring's slots as enabled (0: the ring is off)
     std::string spec;                             ///< the `--ckpt` text, for the startup line
 
 };
 
 /// Whether an environment variable asks (present and not empty and not "0").  The one left to the environment is the
-/// read-back's (`STRATA_CKPT_VERIFY`), a regression's switch; an engine driver's experiments may also still set the
-/// state ring's `STRATA_CKPT_ASYNC` and `STRATA_CKPT_VRAM_SLOTS`, which `--ckpt`'s third field overrides when given.
+/// read-back's (`STRATA_CKPT_VERIFY`), a regression's switch.
 inline bool env_flag(const char* name) {
     const char* v = std::getenv(name);
     return v != nullptr && v[0] != '\0' && v[0] != '0';
 }
 
-/// `--ckpt HOST[:IMAGES[:RING]]`: one to three colon-separated nonnegative integers.  HOST is the tree's RAM budget in
-/// MiB (0: the whole mechanism off - then IMAGES and RING must be absent or 0).  IMAGES is the pool of images' VRAM
-/// budget in MiB (absent or 0: no images, and no write-back).  RING is the state ring's slots (0..16; absent: -1, and
-/// the environment's `STRATA_CKPT_VRAM_SLOTS` rules, as an engine driver's experiment would have it; 0: the ring is
-/// off even when the environment asks for one).  False with `why` when the text is not of that shape.
-inline bool ckpt_spec_parse(const std::string& text, int64_t& host_mib, int64_t& images_mib, int64_t& ring,
-                            std::string& why) {
-    host_mib = images_mib = 0;
-    ring = -1;
+/// `--ckpt HOST[:RING]`: one or two colon-separated nonnegative integers.  HOST is the tree's RAM budget in MiB (0: the
+/// whole mechanism off - then RING must be absent or 0).  RING is the state ring's slots (0..16; absent: 0, the ring
+/// is off).  False with `why` when the text is not of that shape.
+inline bool ckpt_spec_parse(const std::string& text, int64_t& host_mib, int64_t& ring, std::string& why) {
+    host_mib = 0;
+    ring = 0;
     why.clear();
     size_t pos = 0;
-    for (int field = 0; field < 3; ++field) {
+    for (int field = 0; field < 2; ++field) {
         const size_t colon = text.find(':', pos);
         const bool last = colon == std::string::npos;
         const std::string part = text.substr(pos, last ? std::string::npos : colon - pos);
@@ -130,56 +121,25 @@ inline bool ckpt_spec_parse(const std::string& text, int64_t& host_mib, int64_t&
                 if (n > (std::numeric_limits<int64_t>::max() >> 20)) { why = "out of range"; return false; }
             }
             if (field == 0) host_mib = n;
-            else if (field == 1) images_mib = n;
             else if (n > 16) { why = "the state ring holds at most 16 slots"; return false; }
             else ring = n;
         } else if (field == 0) {
             why = "the tree's RAM budget in MiB comes first";
             return false;
         }
-        if (field == 2 && !last) {
-            why = "at most three fields: HOST[:IMAGES[:RING]]";
+        if (field == 1 && !last) {
+            why = "at most two fields: HOST[:RING]";
             return false;
         }
         if (last) break;
         pos = colon + 1;
     }
-    if (host_mib == 0 && (images_mib != 0 || ring > 0)) {
-        why = "--ckpt 0 is the whole mechanism off: images or a state ring cannot follow it";
+    if (host_mib == 0 && ring > 0) {
+        why = "--ckpt 0 is the whole mechanism off: a state ring cannot follow it";
         return false;
     }
     return true;
 }
-
-/// The pool's side of the device (the design document's §18.8 and §18.9): what the actions need of the images and of
-/// the write-back.  The serve loop sets it once (CkptServe::set_pool); the unit test a fake.  Every call is the host
-/// thread's, between two of the engine's steps - never while a request computes.
-struct Pool {
-    std::function<size_t(int64_t cells)> bytes;   ///< what an image with room for `cells` cells takes
-    /// An image with room for `cells` cells; null when the card's rule (what stays free for the engine's own work) or
-    /// a failure said no (`why`)
-    std::function<void*(int64_t cells, std::string& why)> alloc;
-    std::function<void(void* image)> free;
-    /// What the card can still give an image now, by the card's own rule (free less what stays free for the engine's
-    /// work; negative when already short of that floor).  Empty or nullopt: not said, and the pool goes by its budget
-    /// alone
-    std::function<std::optional<int64_t>()> room;
-    /// The session's cells [from, upto) into the image (the device is idle: the caller synchronized it)
-    std::function<bool(void* image, strata::core::SessionState& ss, const strata::core::QsaState* draft, int64_t from,
-                       int64_t upto, std::string& why)> put;
-    /// The image's cells [from, upto) into the session, the page `from` is in whole
-    std::function<bool(void* image, strata::core::SessionState& ss, const strata::core::QsaState* draft, int64_t from,
-                       int64_t upto, std::string& why)> get;
-    /// The branch [from, upto) as a host range, which the write-back fills from the image: the range is not whole
-    /// until `flush` returned.  False: nothing is staged (`why`), and the caller takes the branch as it always did
-    std::function<bool(strata::core::ConversationKvRange& kv, void* image, strata::core::SessionState& ss,
-                       const strata::core::QsaState* draft, int64_t from, int64_t upto, std::string& why)> stage;
-    /// Every branch staged is in the host tree when this returns; false: a write failed - a branch the tree holds is
-    /// not whole
-    std::function<bool()> flush;
-    /// The host arena's figures, for a line now and then (the tree's K/V segments come out of it)
-    std::function<std::string()> arena;
-};
 
 /// printf into a string
 inline std::string format(const char* f, ...) {
@@ -331,15 +291,6 @@ public:
         : cfg_(config), tree_(cfg_.budget_bytes),
           log_(log ? std::move(log) : [](const std::string& s) { std::fputs(s.c_str(), stderr); }) {
         tree_.set_read_rate(cfg_.read_rate);
-        // a pruning or a flush never frees a branch the write-back is still filling (the design's §18.9)
-        tree_.set_before_kv_free([this] { drain(); });
-    }
-    ~CkptServe() {
-        tree_.set_before_kv_free(nullptr);   // (the tree's own clear at its end: nothing is staged by then)
-        drain();
-        if (pool_.free)
-            for (const std::unique_ptr<Image>& im : images_) pool_.free(im->handle);
-        images_.clear();
     }
 
     bool on() const { return cfg_.budget_bytes > 0; }
@@ -347,26 +298,14 @@ public:
     CkptTree& tree() { return tree_; }
     const CkptTree& tree() const { return tree_; }
     void set_drop(CkptTree::Drop drop) { tree_.set_drop(std::move(drop)); }
-    /// The pool's side of the device (set_pool; without one, or with a budget of 0, every capture takes the host tree directly)
-    void set_pool(Pool pool) { pool_ = std::move(pool); }
-    /// The pool's figures: what the lines of a run add up to
-    struct PoolFigures {
-        uint64_t hits = 0;        ///< mounts that took the K/V from an image
-        int64_t hit_cells = 0;    ///< the cells they took
-        uint64_t made = 0, grown = 0, evicted = 0, staged = 0;   ///< images made and grown, let go; branches handed to the write-back
-        uint64_t declined = 0;   ///< branches the write-back would not take (copied out as before; a line says why)
-        uint64_t covered = 0;    ///< images that went because the image made for their path next holds all of them
-        size_t images = 0;        ///< images in the pool now
-        size_t image_bytes = 0;   ///< what they hold
-        bool writeback_failed = false;
-    };
-    PoolFigures pool_figures() const;
+    /// The host arena's figures, for a line now and then (the tree's K/V segments come out of it)
+    void set_arena(std::function<std::string()> arena) { arena_line_ = std::move(arena); }
     /// The startup line's body (`strata serve: ckpt tree: on, ...`), with its newline
     std::string startup_line() const {
-        return format("strata serve: ckpt tree: on, tree %lld MiB, images %lld MiB, state ring %d slots (--ckpt %s); "
+        return format("strata serve: ckpt tree: on, tree %lld MiB, state ring %d slots (--ckpt %s); "
                       "log format %d; a tool result is a round of tool or user turns with a tool turn in it (the "
                       "tokenizer's ids %s and %s); the chain of checkpoints and the parked conversations are off\n",
-                      (long long) (cfg_.budget_bytes >> 20), (long long) (cfg_.image_bytes >> 20), cfg_.ring_slots,
+                      (long long) (cfg_.budget_bytes >> 20), cfg_.ring_slots,
                       cfg_.spec.c_str(), kLogFormat, join_ids(cfg_.tool_roles).c_str(),
                       join_ids(cfg_.user_roles).c_str());
     }
@@ -394,11 +333,6 @@ public:
         main_.cvec = cvec;
         main_.loop_key = loop_key;
         main_.tip = a.from_live ? resident_end_ : a.node;
-        // the pool (§18.8): a request that goes on from the session's end keeps its image; any other leaves the image
-        // of the path it leaves in the pool as it is (a request that comes back through the path takes it from there)
-        // and takes another at its mount, or at its first capture
-        if (!a.from_live) cur_ = nullptr;
-        live_path_ = a.from_live;
         // the plain nodes above the one the request mounts through are cleared, and those of the plain segment below
         // it (the captures the request before left under it that this one did not come back through: a reply's
         // generation end when the request mounts the prompt end in front of it; never under a root capture); and that
@@ -434,14 +368,11 @@ public:
     void unmount() {
         main_.tip = nullptr;
         tree_.set_tip(nullptr);
-        cur_ = nullptr;   // (the session is zeroed: no image of a path is bound to it)
-        live_path_ = false;
     }
 
     /// §6: the node `a` mounted into the main session - its running state, and the K/V of [c, p) from its root path
     /// (the page c is in first; a later branch's pages cover the ones of the branch before it where they overlap): the
-    /// cells [0, c) already hold this prompt's tokens.  With an image of the path in the pool (§18.8) the K/V comes
-    /// from it, device to device, and nothing is read from the host.  `err` says why on `invalid` and `transfer_failed`.
+    /// cells [0, c) already hold this prompt's tokens.  `err` says why on `invalid` and `transfer_failed`.
     template <class Host>
     Mount mount(Host& h, const Arrival& a, std::string& err) {
         CkptVertex* const node = a.node;
@@ -451,28 +382,7 @@ public:
         ranges.reserve(path.size());
         for (const CkptVertex* v : path) ranges.push_back(v->kv.get());
         const Clock::time_point t0 = Clock::now();
-        // (a branch of the path may still be on its way into the host tree; the image, when the path has one, has
-        // [c, p) already)
-        Image* img = nullptr;
-        if (images_on()) {
-            if (!drain()) {
-                log_("strata serve: ckpt tree: a branch's write-back failed: the tree's nodes and branches go too, and the prompt "
-                     "is read from token 0\n");
-                clear_all();
-                dump();   // (the shape changed: everything went)
-                err.clear();
-                return Mount::invalid;
-            }
-            img = image_for(node);
-            if (img != nullptr && !pool_.get(img->handle, *main_.ss, main_.draft, a.common, a.resume, err)) {
-                log_(format("strata serve: ckpt tree: the image of the path could not be copied into the session (%s): the host "
-                            "tree is read\n", err.c_str()));
-                image_drop(img);   // (what it holds is not to be trusted from here on)
-                err.clear();
-                img = nullptr;
-            }
-        }
-        const Restore rr = img != nullptr ? Restore::ok : h.kv_restore(ranges, *main_.ss, main_.draft, a.common, a.resume, err);
+        const Restore rr = h.kv_restore(ranges, *main_.ss, main_.draft, a.common, a.resume, err);
         if (rr == Restore::transfer_failed) {
             log_(format("strata serve: ckpt tree: mounting the node at %lld: the K/V transfer failed: %s\n", (long long) a.resume,
                         err.c_str()));
@@ -489,17 +399,14 @@ public:
         const int64_t from = (a.common / cfg_.page_size) * cfg_.page_size;   // (the first page the cells did not wholly hold)
         const double ms = since(t0);
         if (a.common < a.resume) {
-            const std::string source = img != nullptr ? std::string("an image of the pool")
-                : format("%zu branch%s of the host tree where the cells did not hold it", ranges.size(), ranges.size() == 1 ? "" : "es");
             log_(format("strata serve: ckpt tree: mounted the node at %lld in %.1f ms: the K/V of [%lld, %lld) (the cells agreed "
-                        "to %lld) from %s, the state with it\n",
-                        (long long) a.resume, ms, (long long) from, (long long) a.resume, (long long) a.common, source.c_str()));
-            if (img != nullptr) { ++pool_hits_; pool_hit_cells_ += a.resume - from; }
+                        "to %lld) from %zu branch%s of the host tree where the cells did not hold it, the state with it\n",
+                        (long long) a.resume, ms, (long long) from, (long long) a.resume, (long long) a.common, ranges.size(),
+                        ranges.size() == 1 ? "" : "es"));
         } else
             log_(format("strata serve: ckpt tree: mounted the node at %lld in %.1f ms: the state with it (the cells agreed to "
                         "%lld: no K/V was moved)\n",
                         (long long) a.resume, ms, (long long) a.common));
-        if (images_on()) bind(node, a.resume, img);   // the request's captures go into an image of its path
         if (!cfg_.verify) return Mount::mounted;
         // STRATA_CKPT_TREE_VERIFY=1: the mount's own check - the cells it wrote and the running state, read back from the
         // device, against the tree's bytes (apart from what the request computes from here)
@@ -578,18 +485,13 @@ public:
             return skip("the budget or the RAM floor leaves no room for it (" + std::to_string(need >> 20) + " MiB wanted, " +
                         std::to_string((long long) (tree_.bytes() >> 20)) + " of " +
                         std::to_string((long long) (tree_.budget() >> 20)) + " MiB used)");
-        // (the pruning above freed a branch, and the write-back could not finish before it)
-        if (writeback_failed()) return nullptr;
         const Clock::time_point t0 = Clock::now();
-        double sync_ms = 0.0, state_ms = 0.0, kv_ms = 0.0, image_ms = 0.0;
-        bool ok = true, staged = false;
+        double sync_ms = 0.0, state_ms = 0.0, kv_ms = 0.0;
+        bool ok = true;
         // the step whose copy is under way: a host's function that returns false without a reason is named in the skip's
         // line (nothing is skipped without a word)
         const char* step = "the state's copy";
-        // the pool (§18.8, §18.9): the main context's branch goes into an image of its path, device to device, and
-        // from there into the host tree on the write-back's thread (a slot's session is not mirrored)
-        const bool image_here = images_on() && is_main && pos >= cfg_.image_min_cells;
-        if ((want_state && state == nullptr) || want_kv || image_here) {
+        if ((want_state && state == nullptr) || want_kv) {
             step = "the device's sync";
             ok = h.sync();   // the device is idle at every capture point: a window, a chunk or the reply is committed
             sync_ms = since(t0);
@@ -604,47 +506,11 @@ public:
             state_ms = since(ts);
         }
         std::unique_ptr<ConversationKvRange> kv;
-        Image* img = nullptr;
-        if (ok && image_here) {
-            const Clock::time_point ti = Clock::now();
-            step = "the image's copy";
-            img = image_for_capture(parent, pos);
-            if (img != nullptr && !pool_.put(img->handle, *cx.ss, cx.draft, parent->pos, pos, why)) {
-                image_drop(img);
-                img = nullptr;
-                ok = false;
-            }
-            image_ms = since(ti);
-        }
-        if (ok && flush_failed_) {   // (an image let go on the way had a branch of its own on its way to the host tree)
-            h.give(std::move(c));   // (a checkpoint taken from the pool and not used)
-            writeback_failed();
-            return nullptr;
-        }
         if (ok && want_kv) {
             kv = std::make_unique<ConversationKvRange>();
             const Clock::time_point tk = Clock::now();
-            // the write-back takes the branch from the image; what it declines, the capture copies out as it always did.
-            // The write-back's word is kept: said in a line of its own when the capture's copy goes through, and with the
-            // skip's reason when nothing does
-            staged = img != nullptr && pool_.stage(*kv, img->handle, *cx.ss, cx.draft, parent->pos, pos, why);
-            if (!staged) {
-                const std::string declined = img != nullptr ? why : std::string();
-                why.clear();
-                step = "the K/V's copy";
-                ok = h.kv_save(*kv, *cx.ss, cx.draft, parent->pos, pos, why);
-                if (!declined.empty()) {
-                    if (ok) {
-                        ++pool_declined_;
-                        log_(format("strata serve: ckpt tree%s: the write-back declines the branch of the capture at %lld (%s): "
-                                    "it is copied out as before\n", tag.c_str(), (long long) pos, declined.c_str()));
-                    } else if (why.empty()) {
-                        why = "the write-back declined it (" + declined + ") and " + std::string(step) + " said nothing";
-                    } else {
-                        why += " (the write-back had declined it: " + declined + ")";
-                    }
-                }
-            }
+            step = "the K/V's copy";
+            ok = h.kv_save(*kv, *cx.ss, cx.draft, parent->pos, pos, why);
             kv_ms = since(tk);
         }
         if (!ok) {
@@ -663,34 +529,19 @@ public:
             tree_.set_state(v, std::move(c));
         }
         if (kv) tree_.set_kv(v, std::move(kv));
-        if (img != nullptr) {   // (the image holds the path up to this capture)
-            tip_set(img, v);
-            cur_ = img;
-        }
-        if (staged) ++pool_staged_;
         if (kind == CkptPoint::Root) tree_.mark_boundary(v);   // (§3.1: the root starts as the boundary)
         h.topup();
         static const char* const point_name[] = {"the root", "the prompt end", "the generation end", "a stopped request"};
         const CkptTree::Stats st = tree_.stats();
-        log_(format("strata serve: ckpt tree%s: captured %s at %lld (%s%s%s) in %.1f ms: sync %.1f, state %.1f, K/V %.1f%s%s; "
+        log_(format("strata serve: ckpt tree%s: captured %s at %lld (%s%s%s) in %.1f ms: sync %.1f, state %.1f, K/V %.1f; "
                     "tree: %zu vertices, %zu nodes, %lld MiB\n",
                     tag.c_str(), point_name[(size_t) kind], (long long) pos, want_kv ? "K/V of the branch" : "no new K/V",
                     want_state ? ", the state" : "", (want_state || want_kv) ? "" : " (it was there)", since(t0), sync_ms, state_ms,
-                    kv_ms, images_on() ? format(", image %.1f", image_ms).c_str() : "",
-                    staged ? "; the branch's K/V is written back in the background" : "", st.vertices, st.nodes,
-                    (long long) (st.bytes >> 20)));
+                    kv_ms, st.vertices, st.nodes, (long long) (st.bytes >> 20)));
         // the host arena's figures, now and then (the tree's K/V segments come out of it; a capture is the only step
-        // that asks it for room) - and with them the pool's: what its images hold now, of the budget
-        if (pool_.arena && ++arena_tick_ % 32 == 0) {
-            std::string line = "strata serve: ckpt tree: the arena: " + pool_.arena();
-            if (images_on()) {
-                size_t live = 0;
-                for (const auto& im : images_) live += im->bytes;
-                line += format("; the pool: %zu image%s, %zu of %lld MiB on the card", images_.size(), images_.size() == 1 ? "" : "s",
-                               live >> 20, (long long) (cfg_.image_bytes >> 20));
-            }
-            log_(line + "\n");
-        }
+        // that asks it for room)
+        if (arena_line_ && ++arena_tick_ % 32 == 0)
+            log_(std::string("strata serve: ckpt tree: the arena: ") + arena_line_() + "\n");
         dump();
         return v;
     }
@@ -721,23 +572,14 @@ public:
         main_.loop_key = loop_key;
         main_.tip = tree_.find(live.data(), live.size(), imgs, (int64_t) live.size(), cvec, loop_key);
         tree_.set_tip(main_.tip);
-        // (the file's conversation is the session's now: an image bound to the one before is not this path's, and no
-        // image of the pool holds the file's cells)
-        cur_ = nullptr;
-        live_path_ = false;
         CkptVertex* const v = capture(h, main_, CkptPoint::Abort, (int64_t) live.size(), live, imgs, state);
         resident((int64_t) live.size());
         return v;
     }
 
-    /// #879: every vertex and node goes (the non-finite logits may sit in any of them), and with them the pool's images
+    /// #879: every vertex and node goes (the non-finite logits may sit in any of them)
     void clear_all() {
-        tree_.clear_all();   // (its own call before it frees a branch waits for the write-back: nothing may write into what goes)
-        if (pool_.free)
-            for (const std::unique_ptr<Image>& im : images_) pool_.free(im->handle);
-        images_.clear();
-        cur_ = nullptr;
-        live_path_ = false;
+        tree_.clear_all();
         main_.tip = nullptr;
         resident_end_ = nullptr;
         resident_valid_ = 0;
@@ -750,12 +592,7 @@ public:
     /// The tree's shape for the webui (§12.6 step 3): one `structure` line after the tree changed - a capture (its
     /// skips too: pruning may have gone), a request's arrival, a flush.  terminal/serve/ckpt_tree_metrics.py keeps the
     /// latest as /metrics' conversation_cache.tree.structure.
-    void dump() {
-        std::vector<std::pair<const CkptVertex*, int64_t>> imgs;   // (a tip the tree let go of is -1 until it is swept)
-        for (const std::unique_ptr<Image>& p : images_)
-            imgs.emplace_back(tip_is(p.get()) ? p->tip : nullptr, (int64_t) (p->bytes >> 20));
-        log_(std::string("strata serve: ckpt tree: ") + tree_.structure_dump(imgs) + "\n");
-    }
+    void dump() { log_(std::string("strata serve: ckpt tree: ") + tree_.structure_dump() + "\n"); }
 
     // ---- --batch (§16): every slot's request has a context of its own
     //
@@ -853,305 +690,8 @@ private:
         tree_.set_others(tips);
     }
 
-    // ---- the pool of images (§18.8) and the write-back (§18.9)
-    //
-    // An image is the leading cells of one path of the tree in device memory, up to its TIP (a vertex of the path:
-    // its position is how far the image holds).  The main context's image (`cur_`) is what its captures go into: the
-    // branch goes device to device into it at the capture, and the host's branch is written from it on the
-    // write-back's thread - so a host branch is NOT whole until `drain` returned, and nothing frees a branch, nor
-    // overwrites the image's cells a staged branch was taken from, before that (the tree's own prunings call back
-    // through set_before_kv_free).  A request that comes back through a path finds its image with `image_for` and
-    // mounts from it.  Nothing pins an image's tip in the tree: when a pruning lets the tip go the image goes too.
-    // The pool's budget is VRAM (`image_bytes`); the card's own rule (what stays free for the engine's work) is the
-    // host's, in Pool::alloc.
-
-    /// An image's room for a path of `cells`: rounded up, and one quantum more (a path grows by turns: the image
-    /// outgrows its room by steps, not at every turn)
-    static int64_t image_room(int64_t cells) {
-        constexpr int64_t q = 8192;
-        return (cells + q - 1) / q * q + q;
-    }
-    bool images_on() const { return cfg_.image_bytes > 0 && pool_.alloc != nullptr; }
-    /// `node` is `tip` or below it on its path
-    static bool on_path(const CkptVertex* node, const CkptVertex* tip) {
-        if (node == nullptr || tip == nullptr) return false;
-        for (const CkptVertex* a = tip; a != nullptr; a = a->parent)
-            if (a == node) return true;
-        return false;
-    }
-    /// Nothing the write-back was given is on its way any more.  False: a write failed (`flush_failed_` from here on)
-    bool drain() {
-        if (pool_.flush && !pool_.flush()) {
-            flush_failed_ = true;
-            return false;
-        }
-        return true;
-    }
-    /// An image of the pool: the cells [0, `tip_pos`) of the path ending at `tip`
-    struct Image {
-        void* handle = nullptr;   ///< the host's
-        CkptVertex* tip = nullptr;   ///< the vertex whose path it holds, and what tells that vertex apart (tip_is)
-        int64_t tip_pos = 0;
-        uint64_t tip_hash = 0, tip_sig = 0;
-        int64_t cells = 0;        ///< its room
-        size_t bytes = 0;
-        uint64_t used = 0;        ///< the pool's clock when it was last used (what goes first)
-    };
-    /// Whether `im` still holds the path up to its tip.  A pruned vertex's address is not its own for long (the next
-    /// capture's vertex may take it), so the tip is known by what it is - its position, its path's hash and its
-    /// pictures' signature - and only then by its address
-    bool tip_is(const Image* im) const {
-        const CkptVertex* const t = im->tip;
-        return t != nullptr && tree_.holds(t) && t->pos == im->tip_pos && t->path_hash == im->tip_hash && t->img_sig == im->tip_sig;
-    }
-    static void tip_set(Image* im, const CkptVertex* v) {
-        im->tip = const_cast<CkptVertex*>(v);
-        im->tip_pos = v->pos;
-        im->tip_hash = v->path_hash;
-        im->tip_sig = v->img_sig;
-    }
-    /// A capture's step found the write-back failed (flush_failed_, set by drain): nothing half-written stays to be
-    /// read - the tree's nodes and branches go, as for #879 - and the capture is none
-    bool writeback_failed() {
-        if (!flush_failed_) return false;
-        log_("strata serve: ckpt tree: a branch's write-back failed: the tree's nodes and branches go too\n");
-        clear_all();
-        dump();   // (the shape changed: everything went)
-        return true;
-    }
-    /// The image whose path runs through `node` (the path's cells [0, its tip) are in it, and `node` is on the path)
-    Image* image_for(const CkptVertex* node) {
-        for (const std::unique_ptr<Image>& p : images_)
-            if (tip_is(p.get()) && on_path(node, p->tip)) {
-                p->used = ++clock_;
-                return p.get();
-            }
-        return nullptr;
-    }
-    void image_drop(Image* im) {
-        if (cur_ == im) cur_ = nullptr;
-        drain();   // (nothing staged from it may still be on its way)
-        if (pool_.free) pool_.free(im->handle);
-        for (size_t i = 0; i < images_.size(); ++i)
-            if (images_[i].get() == im) { images_.erase(images_.begin() + (std::ptrdiff_t) i); break; }
-    }
-    /// The images whose tip the tree let go of: nothing comes back through their path
-    void image_sweep() {
-        for (size_t i = 0; i < images_.size();) {
-            Image* im = images_[i].get();
-            if (tip_is(im)) { ++i; continue; }
-            log_(format("strata serve: ckpt tree: an image of the pool goes with its path: up to %lld (%lld MiB)\n",
-                        (long long) im->tip_pos, (long long) (im->bytes >> 20)));
-            image_drop(im);
-            ++pool_evicted_;
-        }
-    }
-    /// Whether the image made for the path through `path` holds `im` whole: `im`'s tip is `path` or above it on its
-    /// path, so what `im` holds is the same cells, up to less
-    bool held_whole(const Image* im, const CkptVertex* path) const {
-        return path != nullptr && tip_is(im) && on_path(im->tip, path);
-    }
-    /// An image the image made for the path through `path` holds whole goes: none stays in the pool beside the one
-    /// that holds all of it (nothing comes back through the shorter one that the longer one does not hold).  A path
-    /// has two when a growth was refused and the path went on from the host tree: the capture or the mount after it
-    /// has a parent the old tip is above, and the image made there is the path's from the root
-    void image_covered_go(Image* im, const CkptVertex* path) {
-        log_(format("strata serve: ckpt tree: the pool lets an image go: the path up to %lld (%lld MiB): the image made for the "
-                    "path up to %lld holds all of it\n",
-                    (long long) im->tip_pos, (long long) (im->bytes >> 20), (long long) path->pos));
-        image_drop(im);
-        ++pool_covered_;
-    }
-    /// An image with room for `cells` cells.  The images whose tip the tree let go of go first (that is taking dead
-    /// room back, whatever their size).  Then the pool's rule (§22): a new image takes the place only of images
-    /// STRICTLY smaller than itself, the smallest first - so an image in the pool is never let go for one of its own
-    /// size (two paths of a size would trade the pool back and forth, and neither would ever be found) nor for a
-    /// smaller one; and when the smaller ones all together would not make room, none goes: this one is done without
-    /// (a line says so) and the path takes the host tree.  `replaced` (a growth's old image, whose place the new one
-    /// takes) is of no account either way.  `path`: the path the new image is for (its tip is `path` or below it).
-    /// The images it holds whole (held_whole) are, among the smaller ones, the first to give room - once the rule
-    /// said this one is made, their room is its whatever their size - and once it is made, those that stayed go
-    /// (image_covered_go); while the rule says none goes, they stay as any other.  The card's side is in the rule too
-    /// when the host says it (Pool::room): the shortfall is the budget's or the card's (including any deficit below
-    /// the card's floor), whichever is more - no image is let go for one the card would refuse.  Null: the budget or
-    /// the card has no room
-    Image* image_alloc(int64_t cells, const Image* replaced, const CkptVertex* path = nullptr) {
-        image_sweep();
-        const size_t need = pool_.bytes(cells);
-        const size_t budget = (size_t) cfg_.image_bytes;
-        size_t have = 0, smaller = 0;   // what the pool holds, and what of it this one may take the place of
-        std::vector<Image*> eligible;
-        for (const std::unique_ptr<Image>& p : images_) {
-            if (p.get() == replaced) continue;
-            have += p->bytes;
-            if (p->bytes < need) {
-                smaller += p->bytes;
-                eligible.push_back(p.get());
-            }
-        }
-        if (need > budget) {
-            log_(format("strata serve: ckpt tree: no image with room for %lld cells (%lld MiB): the pool's %lld MiB are taken\n",
-                        (long long) cells, (long long) (need >> 20), (long long) (budget >> 20)));
-            return nullptr;
-        }
-        // the card's side, asked before anything is let go (a negative room is a deficit below the card's floor: the
-        // room freed must clear that too; the card's room is no leave to hold over the budget)
-        const size_t budget_short = have + need > budget ? have + need - budget : 0;
-        const std::optional<int64_t> card = pool_.room ? pool_.room() : std::nullopt;
-        size_t card_short = 0;
-        if (card) {
-            if (*card < 0) {
-                const size_t deficit = (size_t) (-(*card + 1)) + 1;
-                card_short = deficit > std::numeric_limits<size_t>::max() - need ? std::numeric_limits<size_t>::max() : need + deficit;
-            } else if (need > (size_t) *card) {
-                card_short = need - (size_t) *card;
-            }
-        }
-        const size_t shortfall = std::max(budget_short, card_short);
-        // the rule, decided before anything is let go: the smaller images together make room, or none of them goes
-        if (smaller < shortfall) {
-            const std::string card_says = card && card_short > budget_short ?
-                format(" (the card has %lld MiB more to give)", (long long) (std::max<int64_t>(0, *card) >> 20)) : std::string();
-            log_(format("strata serve: ckpt tree: no image with room for %lld cells (%lld MiB): the pool keeps its larger images: "
-                        "%lld MiB of smaller ones would not make room%s\n",
-                        (long long) cells, (long long) (need >> 20), (long long) (smaller >> 20), card_says.c_str()));
-            return nullptr;
-        }
-        const auto covered = [this, path](const Image* p) { return held_whole(p, path); };
-        std::stable_sort(eligible.begin(), eligible.end(),
-                         [&covered](const Image* a, const Image* b) {
-                             const bool ca = covered(a), cb = covered(b);
-                             return ca != cb ? ca : a->bytes != b->bytes ? a->bytes < b->bytes : a->used < b->used;
-                         });
-        size_t freed = 0;
-        for (Image* victim : eligible) {
-            if (freed >= shortfall) break;
-            freed += victim->bytes;
-            if (covered(victim)) image_covered_go(victim, path);
-            else {
-                log_(format("strata serve: ckpt tree: the pool lets an image go: the path up to %lld (%lld MiB), for a larger one\n",
-                            (long long) victim->tip_pos, (long long) (victim->bytes >> 20)));
-                image_drop(victim);
-                ++pool_evicted_;
-            }
-        }
-        std::string why;
-        void* handle = pool_.alloc(cells, why);
-        if (handle == nullptr) {
-            log_(format("strata serve: ckpt tree: no image with room for %lld cells (%lld MiB): %s\n",
-                        (long long) cells, (long long) (need >> 20), why.c_str()));
-            return nullptr;
-        }
-        images_.push_back(std::make_unique<Image>());   // (named below: the struct's fields are not in an order to rely on)
-        Image* const im = images_.back().get();
-        im->handle = handle;
-        im->cells = cells;
-        im->bytes = need;
-        im->used = ++clock_;
-        for (size_t i = 0; i < images_.size();) {   // (the images it holds whole that did not go for room)
-            Image* const p = images_[i].get();
-            if (p == im || !covered(p)) { ++i; continue; }
-            image_covered_go(p, path);
-        }
-        return im;
-    }
-    /// The main context's image, holding [0, parent->pos) of the session and with room for `pos`: the one bound at the
-    /// arrival; one the tree's path already has (the session goes on from it); a new one filled with what the session
-    /// holds; grown when the path outgrew it.  Null: none (said in a line) - this capture takes the host tree directly
-    Image* image_for_capture(const CkptVertex* parent, int64_t pos) {
-        if (cur_ != nullptr && (!tip_is(cur_) || cur_->tip != parent)) cur_ = nullptr;   // (not this path: it stays in the pool as it is)
-        if (cur_ == nullptr && live_path_ && parent->pos > 0) {
-            // the session goes on from a path an image holds (the one bound to it was let go with a request): the
-            // image is the path's up to the capture's parent again
-            for (const std::unique_ptr<Image>& p : images_)
-                if (tip_is(p.get()) && on_path(parent, p->tip)) {
-                    drain();   // (a branch above the parent may still be on its way: this request writes those cells from here on)
-                    tip_set(p.get(), parent);
-                    p->used = ++clock_;
-                    cur_ = p.get();
-                    break;
-                }
-        }
-        if (cur_ == nullptr) {
-            Image* im = image_alloc(image_room(pos), nullptr, parent);
-            if (im == nullptr) return nullptr;
-            std::string why;
-            if (parent->pos > 0 && !pool_.put(im->handle, *main_.ss, main_.draft, 0, parent->pos, why)) {
-                log_(format("strata serve: ckpt tree: the image of the path up to %lld could not be filled from the session (%s)\n",
-                            (long long) parent->pos, why.c_str()));
-                image_drop(im);
-                return nullptr;
-            }
-            tip_set(im, parent);
-            im->used = ++clock_;
-            cur_ = im;
-            ++pool_made_;
-            log_(format("strata serve: ckpt tree: an image of the pool is made for the path up to %lld (%lld MiB of room)\n",
-                        (long long) parent->pos, (long long) (im->bytes >> 20)));
-            return cur_;
-        }
-        cur_->used = ++clock_;
-        if (pos <= cur_->cells) return cur_;
-        // the path outgrew its image: a bigger one, filled with what the session holds to the parent
-        Image* const old = cur_;
-        Image* const bigger = image_alloc(image_room(pos), old);
-        if (bigger == nullptr) return nullptr;
-        std::string why;
-        if (parent->pos > 0 && !pool_.put(bigger->handle, *main_.ss, main_.draft, 0, parent->pos, why)) {
-            log_(format("strata serve: ckpt tree: the image of the path up to %lld could not be grown (%s)\n", (long long) parent->pos,
-                        why.c_str()));
-            image_drop(bigger);
-            return nullptr;
-        }
-        tip_set(bigger, parent);
-        bigger->used = ++clock_;
-        image_drop(old);
-        cur_ = bigger;
-        ++pool_grown_;
-        log_(format("strata serve: ckpt tree: the image of the path up to %lld is grown (%lld MiB of room)\n",
-                    (long long) parent->pos, (long long) (bigger->bytes >> 20)));
-        return cur_;
-    }
-    /// The request's captures go into an image of its path: the one it mounted from (its tip is the node now), or a
-    /// new one holding what the session holds.  Null: none fits (said in a line) - the path's branches go to the host
-    /// tree as they are
-    Image* bind(const CkptVertex* node, int64_t resume, Image* hit) {
-        if (hit != nullptr) {
-            tip_set(hit, node);
-            hit->used = ++clock_;
-            cur_ = hit;
-            return hit;
-        }
-        cur_ = nullptr;
-        if (resume < cfg_.image_min_cells) return nullptr;   // (a short path: its image comes when a capture is further in)
-        Image* im = image_alloc(image_room(resume), nullptr, node);
-        if (im == nullptr) return nullptr;
-        std::string why;
-        if (!pool_.put(im->handle, *main_.ss, main_.draft, 0, resume, why)) {
-            log_(format("strata serve: ckpt tree: the image of the path up to %lld could not be filled from the session (%s)\n",
-                        (long long) resume, why.c_str()));
-            image_drop(im);
-            return nullptr;
-        }
-        tip_set(im, node);
-        im->used = ++clock_;
-        cur_ = im;
-        ++pool_made_;
-        log_(format("strata serve: ckpt tree: an image of the pool is made for the path up to %lld (%lld MiB of room)\n",
-                    (long long) resume, (long long) (im->bytes >> 20)));
-        return im;
-    }
-
-    // (declared before the tree: they go before it, and the tree's end has nothing staged to wait for)
-    Pool pool_;
-    std::vector<std::unique_ptr<Image>> images_;
-    Image* cur_ = nullptr;   ///< the main context's: what its captures go into
-    bool live_path_ = false;   ///< the request goes on from the session's end
-    bool flush_failed_ = false;
-    uint64_t clock_ = 0, arena_tick_ = 0;
-    uint64_t pool_hits_ = 0, pool_made_ = 0, pool_grown_ = 0, pool_evicted_ = 0, pool_covered_ = 0, pool_staged_ = 0,
-             pool_declined_ = 0;
-    int64_t pool_hit_cells_ = 0;
+    uint64_t arena_tick_ = 0;
+    std::function<std::string()> arena_line_;
 
     Config cfg_;
     CkptTree tree_;
@@ -1163,24 +703,5 @@ private:
     std::string fail_why_;
     std::vector<Slot> slots_;
 };
-
-/// The pool's figures of a run
-inline CkptServe::PoolFigures CkptServe::pool_figures() const {
-    PoolFigures f;
-    f.hits = pool_hits_;
-    f.hit_cells = pool_hit_cells_;
-    f.made = pool_made_;
-    f.grown = pool_grown_;
-    f.evicted = pool_evicted_;
-    f.covered = pool_covered_;
-    f.staged = pool_staged_;
-    f.declined = pool_declined_;
-    f.writeback_failed = flush_failed_;
-    for (const std::unique_ptr<Image>& p : images_) {
-        ++f.images;
-        f.image_bytes += p->bytes;
-    }
-    return f;
-}
 
 }  // namespace strata::program::ckpt_serve
